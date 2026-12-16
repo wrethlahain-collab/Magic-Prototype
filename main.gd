@@ -5,19 +5,30 @@ extends Node3D
 ## BASIC RESTART (Johnathan 2026-12-16 16:50): basic capeless model
 ## + walk/run animations only, judged "perfect". v0.9.1 (16:58): ONE
 ## addition -- tome open in his left hand just above the waist, baked
-## into idle/walk/run. Still no sword/combat buttons; movement stick
-## (push = walk, full push = run) and camera only.
+## into idle/walk/run. v0.9.2 (17:19): walk/run stride-matched so feet
+## plant instead of sliding (measured stance speeds: walk clip
+## 0.58 m/s, run clip 2.65 m/s at model scale; anim rate now follows
+## ACTUAL body speed through eased starts/stops/turns), plus ONE basic
+## magical attack: ATK / J casts a neon-green Verdant Bolt from the
+## tome. No sword/parry/dash.
 ## The north post is a wooden practice dummy; two Quaternius mannequin
 ## dummies approach and stop at arm's length (stage dressing for now).
 
 const MODEL_PATH := "res://assets/hero_tome_v18.glb"  # BASIC capeless Hero + tome left hand above waist (v18)
-const COMBAT_ENABLED := false  # basic restart: tome held, no sword/combo/parry/dash yet
+const COMBAT_ENABLED := false  # no sword/parry/dash in this build
+const MAGIC_ENABLED := true    # one basic magical attack (ATK / J)
 const ENEMY_PATH := "res://assets/quaternius_dummy.glb"  # UAL mannequin, stripped to idle/walk/hit/death
 const MODEL_SCALE := 1.8            # 0.955 m model -> ~1.72 m hero
 const MODEL_YAW_OFFSET := 0.0       # verified from player-camera captures
-const WALK_SPEED := 1.55
-const RUN_SPEED := 4.1
-const TURN_SPEED := 11.0
+const WALK_SPEED := 1.30
+const RUN_SPEED := 4.0
+const TURN_SPEED := 8.0
+# Measured stance-foot ground speeds of the baked clips at MODEL_SCALE
+# (Blender, hero_tome_v18): walk 0.58 m/s, run ~2.65 m/s at anim rate
+# 1.0. Playback rate = actual body speed / clip speed, so planted
+# feet stay planted through starts, stops and turns -- no sliding.
+const WALK_CLIP_SPEED := 0.58
+const RUN_CLIP_SPEED := 2.65
 const GRAVITY := 22.0
 const DIR_NAMES := ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
 
@@ -41,14 +52,13 @@ var test_block := false
 # (single 1.0s swing) and casts one Arcane Bolt. No heavy, no combo
 # chain, no long-press distinction -- holding ATK does nothing extra.
 # A press mid-swing queues exactly one more. Planted facing-forward.
-const ATTACK_SPEED := 1.45          # light_combo1 clip time scale
-const COMBO_LEN := 1.0 / ATTACK_SPEED
-const CAST_FRAC := 0.45             # cast moment inside each swing seg
+const CAST_LEN := 0.62              # basic cast: raise, loose, recover
+const CAST_AT := 0.30               # bolt leaves the tome here
 const SPELL_RANGE := 14.0           # target-assist range (proposal)
 const SPELL_ARC_DOT := 0.20         # facing cone for target assist
 const SPELLS := [
-	{"name": "ARCANE BOLT", "color": Color(0.62, 0.35, 1.0),
-		"speed": 13.0, "radius": 0.13, "knock": 1.6},
+	{"name": "VERDANT BOLT", "color": Color(0.18, 1.0, 0.38),
+		"speed": 13.0, "radius": 0.14, "knock": 1.6},
 	{"name": "EMBER ORB", "color": Color(1.0, 0.45, 0.12),
 		"speed": 10.5, "radius": 0.19, "knock": 2.4},
 	{"name": "FROST LANCE", "color": Color(0.35, 0.85, 1.0),
@@ -108,6 +118,7 @@ var hud_state: Label
 var hud_dir: Label
 var hud_dummy: Label
 var tome_node: Node3D               # open tome, left hand (v16 model)
+var cast_arm_bones: Array = []      # right arm chain, procedural cast raise
 var sword_node: Node3D              # must stay null: sword removed
 
 # practice dummy at the north marker
@@ -1066,13 +1077,13 @@ func _build_player() -> void:
 	var gm := StandardMaterial3D.new()
 	gm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	gm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	gm.albedo_color = Color(0.70, 0.45, 1.0, 0.85)
+	gm.albedo_color = Color(0.25, 1.0, 0.45, 0.85)
 	gs.material = gm
 	tome_glow.mesh = gs
 	tome_glow.visible = false
 	add_child(tome_glow)
 	tome_light = OmniLight3D.new()
-	tome_light.light_color = Color(0.62, 0.40, 1.0)
+	tome_light.light_color = Color(0.25, 1.0, 0.45)
 	tome_light.light_energy = 0.0
 	tome_light.omni_range = 3.0
 	add_child(tome_light)
@@ -1092,6 +1103,12 @@ func _build_player() -> void:
 				var edge := 1.0 if col in ["LL", "RR"] else (0.5 if col in ["L", "R"] else 0.0)
 				cape_bones.append({"idx": i, "share": row_share[row], "edge": edge})
 		print("CAPE BONES ", cape_bones.size())
+		for i in skeleton.get_bone_count():
+			var bn := skeleton.get_bone_name(i)
+			if bn.ends_with("RightArm"):
+				cast_arm_bones.append({"idx": i, "amt": 1.0})
+			elif bn.ends_with("RightForeArm"):
+				cast_arm_bones.append({"idx": i, "amt": 0.45})
 	cloak_probe = "--cloakprobe" in OS.get_cmdline_user_args()
 	_prepare_animations()
 	# manual advance so the cloak spring can override cape bones after the
@@ -1130,7 +1147,7 @@ func _prepare_animations() -> void:
 	anim.add_animation_library("", lib)
 	for pair in [["idle", "walk"], ["walk", "idle"], ["walk", "run"],
 			["run", "walk"], ["idle", "run"], ["run", "idle"]]:
-		anim.set_blend_time(pair[0], pair[1], 0.18)
+		anim.set_blend_time(pair[0], pair[1], 0.28)
 
 func _make_idle(walk: Animation) -> Animation:
 	var idle := Animation.new()
@@ -1360,7 +1377,7 @@ func _build_hud() -> void:
 	layer.add_child(hud_state)
 
 	hud_dummy = Label.new()
-	hud_dummy.text = "TOME — WALK / RUN"
+	hud_dummy.text = "MAGIC HITS 0"
 	hud_dummy.position = Vector2(18, 74)
 	hud_dummy.add_theme_font_size_override("font_size", 18)
 	hud_dummy.add_theme_color_override("font_color", Color(1.0, 0.82, 0.52))
@@ -1380,7 +1397,7 @@ func _build_hud() -> void:
 	layer.add_child(hud_dir)
 
 	var hint := Label.new()
-	hint.text = "Stick: push = walk, full push = run"
+	hint.text = "Stick: push = walk, full push = run  ·  ATK / J = Verdant Bolt"
 	hint.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
 	hint.position = Vector2(-330, -40)
 	hint.size = Vector2(660, 30)
@@ -1415,14 +1432,14 @@ func _build_hud() -> void:
 	atk_btn.size = Vector2(132, 132)
 	atk_btn.add_theme_font_size_override("font_size", 30)
 	atk_btn.add_theme_stylebox_override("normal",
-		_panel_style(Color(0.38, 0.20, 0.62, 0.82), 66))
+		_panel_style(Color(0.05, 0.55, 0.22, 0.85), 66))
 	atk_btn.add_theme_stylebox_override("pressed",
-		_panel_style(Color(0.62, 0.38, 0.95, 0.95), 66))
+		_panel_style(Color(0.20, 0.95, 0.40, 0.95), 66))
 	atk_btn.add_theme_stylebox_override("hover",
-		_panel_style(Color(0.38, 0.20, 0.62, 0.82), 66))
+		_panel_style(Color(0.05, 0.55, 0.22, 0.85), 66))
 	atk_btn.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	atk_btn.focus_mode = Control.FOCUS_NONE
-	atk_btn.visible = COMBAT_ENABLED
+	atk_btn.visible = MAGIC_ENABLED
 	layer.add_child(atk_btn)
 
 	block_btn = Button.new()
@@ -1637,7 +1654,7 @@ func _facing_dir() -> Vector3:
 	return Vector3(sin(player.rotation.y), 0, cos(player.rotation.y))
 
 func _attack_down() -> void:
-	if not COMBAT_ENABLED:
+	if not MAGIC_ENABLED:
 		return
 	if atk_held:
 		return
@@ -1650,30 +1667,27 @@ func _attack_up() -> void:
 	atk_held = false
 
 func _request_attack() -> void:
-	# Light combo 1, planted facing-forward. The stick is never read
-	# here: walk/run belongs to the movement stick alone.
-	if state == "parry":
+	# One basic magical attack, planted facing-forward. The stick is
+	# never read here: walk/run belongs to the movement stick alone.
+	if attack_seg > 0:
+		attack_queued = true  # exactly one more cast
 		return
-	if attack_seg > 0 or state == "dash":
-		attack_queued = true  # exactly one more swing
-		return
-	_start_combo()
+	_start_cast()
 
-func _start_combo() -> void:
+func _start_cast() -> void:
 	attack_seg = 1
 	attack_t = 0.0
 	cast_done = [false, false, false]
 	attack_dir = _facing_dir()
-	state = "attack"
-	anim.play("combo", 0.10)
-	anim.seek(0.0, true)
-	anim_scale = ATTACK_SPEED
+	state = "cast"
+	anim.play("idle", 0.18)
+	anim_scale = 1.0
 
 func _end_attack() -> void:
 	attack_seg = 0
 	attack_queued = false
 	state = "idle"
-	anim.play("idle")
+	anim.play("idle", 0.18)
 	anim_scale = 1.0
 
 func _press_parry() -> void:
@@ -1685,7 +1699,7 @@ func _press_parry() -> void:
 	if state == "parry":
 		return
 	if attack_seg > 0:
-		if attack_t > COMBO_LEN * 0.62:
+		if attack_t > CAST_LEN * 0.62:
 			_start_parry()  # cancel late recovery
 		else:
 			parry_queued = true
@@ -1746,6 +1760,7 @@ func _wish_dir(vec: Vector2) -> Vector3:
 func _process(delta: float) -> void:
 	if anim != null:
 		anim.advance(delta * anim_scale)
+	_update_cast_pose()
 	_update_cloak(delta)
 	_update_dummy(delta)
 	_update_spells(delta)
@@ -1768,6 +1783,20 @@ func _process(delta: float) -> void:
 			tome_light.light_energy = 1.5
 		else:
 			tome_light.light_energy = 0.0
+
+func _update_cast_pose() -> void:
+	# Right arm raises toward the target while casting (the basic
+	# model has no cast clip; idle carries the body, this carries
+	# the gesture). Envelope peaks as the bolt looses.
+	if skeleton == null or attack_seg == 0:
+		return
+	var f := clampf(attack_t / CAST_LEN, 0.0, 1.0)
+	var env := sin(PI * pow(f, 0.8))
+	for b in cast_arm_bones:
+		var q := Quaternion(Vector3.RIGHT, -1.05 * env * float(b["amt"]))
+		var idx: int = b["idx"]
+		skeleton.set_bone_pose_rotation(idx,
+			q * skeleton.get_bone_pose_rotation(idx))
 
 func _update_cloak(delta: float) -> void:
 	if skeleton == null or cape_bones.is_empty() or delta <= 0.0:
@@ -1865,7 +1894,7 @@ func _physics_process(delta: float) -> void:
 				_start_parry()
 			elif attack_queued:
 				attack_queued = false
-				_start_combo()
+				_start_cast()
 			else:
 				anim.play("idle")
 		_update_camera(delta)
@@ -1875,23 +1904,22 @@ func _physics_process(delta: float) -> void:
 	# --- combat states own movement while active ---
 	if attack_seg > 0:
 		attack_t += delta
-		attack_seg = 1  # light combo 1 only
-		if not cast_done[0] and attack_t >= CAST_FRAC / ATTACK_SPEED:
+		attack_seg = 1  # one basic spell
+		if not cast_done[0] and attack_t >= CAST_AT:
 			cast_done[0] = true
 			_cast_spell(1)
-		# planted: no step, no stick steering -- casts stay facing-forward
+		# planted: eases to a stop, no stick steering while casting
 		var vel := player.velocity
-		vel.x = move_toward(vel.x, 0.0, 22.0 * delta)
-		vel.z = move_toward(vel.z, 0.0, 22.0 * delta)
+		var hv := Vector2(vel.x, vel.z).move_toward(Vector2.ZERO, 10.0 * delta)
+		vel.x = hv.x
+		vel.z = hv.y
 		vel.y = -0.5 if player.is_on_floor() else vel.y - GRAVITY * delta
 		player.velocity = vel
 		player.move_and_slide()
-		if parry_queued and attack_t > COMBO_LEN * 0.62:
-			_start_parry()
-		elif attack_t >= COMBO_LEN:
+		if attack_t >= CAST_LEN:
 			if attack_queued:
 				attack_queued = false
-				_start_combo()
+				_start_cast()
 			else:
 				_end_attack()
 		_update_camera(delta)
@@ -1935,10 +1963,21 @@ func _physics_process(delta: float) -> void:
 			target_speed = WALK_SPEED * clampf(0.45 + 0.75 * mag, 0.55, 1.0)
 			new_state = "walk"
 
+	# Eased velocity: gentle launch, firmer settle, curved turns --
+	# the body never snaps to full speed or glides to a stop while
+	# the feet have already quit (the old "slide into place").
 	var vel := player.velocity
-	var accel := 14.0 if wish != Vector3.ZERO else 18.0
-	vel.x = move_toward(vel.x, wish.x * target_speed, accel * delta)
-	vel.z = move_toward(vel.z, wish.z * target_speed, accel * delta)
+	var hv := Vector2(vel.x, vel.z)
+	var cur_speed := hv.length()
+	var accel := 6.5
+	if wish == Vector3.ZERO:
+		accel = 8.5
+	elif target_speed < cur_speed:
+		accel = 7.5
+	hv = hv.move_toward(Vector2(wish.x, wish.z) * target_speed,
+		accel * delta)
+	vel.x = hv.x
+	vel.z = hv.y
 	if player.is_on_floor():
 		vel.y = -0.5
 	else:
@@ -1948,10 +1987,22 @@ func _physics_process(delta: float) -> void:
 
 	if wish != Vector3.ZERO:
 		var target_yaw := atan2(wish.x, wish.z) - MODEL_YAW_OFFSET
+		var turn_rate := TURN_SPEED if cur_speed < 2.0 else 5.5
 		player.rotation.y = lerp_angle(player.rotation.y, target_yaw,
-			1.0 - exp(-TURN_SPEED * delta))
+			1.0 - exp(-turn_rate * delta))
 
-	_set_state(new_state, target_speed)
+	# Animation state follows ACTUAL speed (with hysteresis), so he
+	# walks up into the run and settles back through walk to idle.
+	var speed_now := Vector2(player.velocity.x,
+		player.velocity.z).length()
+	if wish == Vector3.ZERO and speed_now < 0.18:
+		new_state = "idle"
+	elif speed_now > 2.25 or (state == "run" and speed_now > 1.95
+			and want_run):
+		new_state = "run"
+	else:
+		new_state = "walk"
+	_set_state(new_state, speed_now)
 	_update_camera(delta)
 	_update_hud()
 
@@ -1959,8 +2010,8 @@ func _update_hud() -> void:
 	var label := state.to_upper()
 	if state == "parry":
 		label = "PARRY"
-	if state == "attack" and attack_seg > 0:
-		label = "CAST %d · %s" % [attack_seg, SPELLS[attack_seg - 1]["name"]]
+	if state == "cast" and attack_seg > 0:
+		label = "CAST · %s" % SPELLS[attack_seg - 1]["name"]
 	var show_dir := cur_dir_name if state in ["walk", "run", "dash"] else "-"
 	hud_state.text = label + ("  ·  " + show_dir if show_dir != "-" else "")
 	hud_dir.text = show_dir
@@ -1973,9 +2024,9 @@ func _set_state(new_state: String, speed: float) -> void:
 		anim.play(state)
 	match state:
 		"walk":
-			anim_scale = clampf(speed / WALK_SPEED, 0.6, 1.2) * 1.85
+			anim_scale = clampf(speed / WALK_CLIP_SPEED, 0.35, 2.45)
 		"run":
-			anim_scale = clampf(speed / RUN_SPEED, 0.8, 1.15) * 1.45
+			anim_scale = clampf(speed / RUN_CLIP_SPEED, 0.60, 1.65)
 		_:
 			anim_scale = 1.0
 
@@ -1992,7 +2043,7 @@ func _run_test() -> void:
 	var basic_ok: bool = tome_node != null and sword_node == null \
 		and anim_names.size() == 3 and "idle" in anim_names \
 		and "walk" in anim_names and "run" in anim_names \
-		and not atk_btn.visible and not block_btn.visible \
+		and atk_btn.visible and not block_btn.visible \
 		and not dash_btn.visible
 	print("BASIC anims=", anim_names, " tome=", tome_node != null,
 		" sword=", sword_node != null,
@@ -2010,7 +2061,7 @@ func _run_test() -> void:
 		_update_camera(1.0)
 		var start := player.global_position
 		test_input = dirs[i].normalized() * 0.5  # half push = walk
-		for f in 55:
+		for f in 75:
 			await get_tree().physics_frame
 		var moved := player.global_position - start
 		moved.y = 0.0
@@ -2098,33 +2149,38 @@ func _run_test() -> void:
 			" attack_seg=", attack_seg, " ", "OK" if sok else "FAIL")
 		if not sok:
 			fails += 1
-	# --- basic restart: combat inputs are inert. Pressing where ATK was,
-	# calling attack/dash/parry directly, and holding block must all
-	# leave him idle -- movement is the only system in this build.
+	# --- basic magic: ATK press casts ONE neon-green Verdant Bolt
+	# that hits the practice dummy; parry/dash stay inert.
+	player.global_position = Vector3(0, 0.05, -1.0)
+	player.velocity = Vector3.ZERO
+	player.rotation.y = PI  # face north, dummy at z=-7
+	cam_yaw = 0.0
+	_update_camera(1.0)
+	for f in 10:
+		await get_tree().physics_frame
 	var atk_tp := atk_btn.get_global_rect().get_center()
 	var atk_touch := InputEventScreenTouch.new()
 	atk_touch.index = 1
 	atk_touch.position = atk_tp
 	atk_touch.pressed = true
 	_input(atk_touch)
-	for f in 4:
+	for f in 6:
 		await get_tree().physics_frame
 	atk_touch.pressed = false
 	_input(atk_touch)
-	_attack_down()
-	_attack_up()
 	_press_dash()
 	test_block = true
-	for f in 60:
+	for f in 90:
 		await get_tree().physics_frame
 	test_block = false
-	var inert_ok: bool = attack_seg == 0 and spells_cast == 0 \
-		and parry_count == 0 and state == "idle" \
-		and anim.current_animation == "idle"
-	print("COMBAT_INERT state=", state, " attack_seg=", attack_seg,
-		" spells=", spells_cast, " parries=", parry_count,
-		" ", "OK" if inert_ok else "FAIL")
-	if not inert_ok:
+	var green: Color = SPELLS[0]["color"]
+	var magic_ok: bool = spells_cast == 1 and dummy_hits >= 1 \
+		and green.g > 0.9 and green.r < 0.4 and parry_count == 0 \
+		and state == "idle"
+	print("MAGIC casts=", spells_cast, " dummy_hits=", dummy_hits,
+		" color=", green, " state=", state,
+		" ", "OK" if magic_ok else "FAIL")
+	if not magic_ok:
 		fails += 1
 	# --- placeholder enemies: spawn NW/NE, approach, stop at arm's
 	# length facing the hero, walk clip while closing, idle on arrival

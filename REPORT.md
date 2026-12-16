@@ -475,3 +475,68 @@ shipped file, hero_basic_v17.glb packed (v16 excluded), SHA-256
 Flags: run lean is the raw clip (~30deg) -- if it still reads folded
 capeless, the next step is his call (different run clip vs lean
 adjustment); walk/run speeds unchanged proposals.
+
+## v0.9.1 — tome open in left hand just above the waist (2026-12-16)
+Johnathan 16:58 CST, after judging basic v0.9.0 "perfect": "lets get
+him holding the tome open with his left hand just above the waist."
+One addition only (model v18, build_hero_tome_v18.py from
+hero_basic_v17.blend): tome mesh appended (seated for capeless rig in
+v15), left arm two-bone IK pins the hand just above the waist
+(hips-relative left 0.175 / fwd 0.105 / up 0.095) every frame of
+idle/walk/run, hand orientation = original v5 audit pose (book open,
+pages up tilted toward him, palm under) held steady in world yaw with
+2-3deg gait sway, left fingers = audit support curl. Right hand,
+run lean, clips, combat-off all untouched from v17.
+Verified: Blender sheet v18_sheet.png + tome closeup eyeballed (open
+tome left, just above belt, pages up, in idle/walk/run; run book
+stays level), in-game idle/run plates
+(screenshots/tome_v18_game_sheet.png) eyeballed, scripted --test
+PASS (BASIC tome=true sword=false anims=[idle,run,walk], 8 dirs
+dot/facing 1.0, run 3.53 m, idle on stop, STICK_NO_ATTACK x2,
+COMBAT_INERT, enemies approach). APK build/ClothPrototype_v0.9.1.apk
+code 22, 45,754,261 B, apksigner verify PASS v2+v3 on the exact
+shipped file, hero_tome_v18.glb packed (v17 excluded), SHA-256
+0200486bfca576857297bb805211fdb8bb8a5ba7ad0ca2910fadd9590b63a53a.
+Flags: hand height/sway are first-touch numbers for his playtest;
+book is held steady rather than pumping with the arm, by design.
+
+## Browser version live (2026-12-16 ~17:20 CST)
+Johnathan: "lets get a browser version up. makes testing faster."
+Web preset added (preset.1, thread_support false), exported
+build/web/index.html, PCK 6,245,000 B, 5 base64 chunks; wasm
+identical to shop/aim-lab engine, 27 chunks reused. Shim adapted
+from shop: title "Magic Prototype", stamp 20261216magic, staged
+build/web-pages-magic/. Pushed to Magic-Prototype repo root
+(17 commits, head 32a173eb) alongside source; Pages was already
+enabled. Live https://wrethlahain-collab.github.io/Magic-Prototype/
+— index + all 36 payload files verified byte-identical live.
+Refresh: export Web -> re-chunk PCK 2,000,000 -> bump stamp ->
+push changed chunks + index.html -> verify live byte-identical.
+
+## v0.9.2 — stride-matched walk/run + neon-green magic (2026-12-16)
+Johnathan 17:19 CST: browser live; "adjust the walk/run so it doesn't
+slide into place. try to make it look natural. then add a basic
+magical attack. Use neon green for the effects."
+Diagnosis (measured in Blender on hero_tome_v18): walk clip stance
+feet move 0.58 m/s and run ~2.65 m/s at model scale/anim rate 1.0,
+but body travelled 1.55/4.1 m/s at rates 1.85/1.45 (feet ~1.07/3.8)
+-- feet lagged the body every stride; starts/stops snapped state
+while velocity glided (accel 14/18), reading as slide-into-place.
+Fix: playback rate = ACTUAL body speed / measured clip speed, state
+follows actual speed with hysteresis (walks up into run, settles
+run->walk->idle), eased vector velocity (launch 6.5, settle 8.5),
+turn rate eases with speed, blends 0.28s, walk 1.30 / run 4.0 m/s.
+Magic: round green ATK button (press-origin/finger-id, stick can
+never cast) + J/gamepad X; one press = one Verdant Bolt, neon green
+(0.18,1.0,0.38) orb/trail/light/tome glow/impact ring, gentle
+target assist to dummy/enemies, dummy wobble + MAGIC HITS counter,
+enemy knockback/hit reaction. Cast is planted with a procedural
+right-arm raise (basic model has no cast clip); press mid-cast
+queues one more; holding does not repeat. Parry/dash stay off.
+Verified: headless --test TEST PASS (8 dirs walk, run, idle settle,
+STICK_NO_ATTACK x2, MAGIC casts=1 dummy_hits=1 green, enemies),
+magic_cast/magic_impact plates eyeballed (neon bolt, green ATK,
+dummy hit pop). Web export PCK 6,245,848 B, stamp 20261216magic2,
+pushed to Magic-Prototype Pages.
+Flags: walk/run speeds, cast timing, bolt speed/knock are first-touch
+proposals; cast arm raise is subtle from behind; no mana/HP yet.
