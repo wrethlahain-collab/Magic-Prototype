@@ -1,0 +1,22 @@
+# Godot
+.godot/
+*.import
+
+# Builds
+build/
+*.apk
+*.apk.idsig
+*.aab
+
+# Local captures and audit plates
+screenshots/
+design-audit/
+
+# Restored binary assets live in assets-b64/ as text chunks;
+# the decoded files are rebuilt by restore_assets.py
+assets/*.glb
+icon.png
+
+# Sync metadata (never commit)
+*.muse-github-snapshot-sync.json
+*.muse-github-snapshot-sync.json.tmp-*

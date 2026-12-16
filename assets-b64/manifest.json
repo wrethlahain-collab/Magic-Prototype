@@ -1,0 +1,20 @@
+{
+ "assets/hero_tome_v18.glb": {
+  "bytes": 5547776,
+  "sha256": "d4409791beade6984fc561837d6c5d40cd37a3a2761302a273ed299441237ee7",
+  "chunks": 5,
+  "b64_name": "assets__hero_tome_v18.glb.b64"
+ },
+ "assets/quaternius_dummy.glb": {
+  "bytes": 885548,
+  "sha256": "aad6d0e63d8a670b8dba8f0d8001cbd9d7f9336e6c2375648a4c008931e4a95a",
+  "chunks": 1,
+  "b64_name": "assets__quaternius_dummy.glb.b64"
+ },
+ "icon.png": {
+  "bytes": 158311,
+  "sha256": "7e5710c5d98214710a9df3283c0c3721cb3dd0dac8d3a672430f7343722ec8ba",
+  "chunks": 1,
+  "b64_name": "icon.png.b64"
+ }
+}
