@@ -14,7 +14,7 @@ extends Node3D
 ## The north post is a wooden practice dummy; two Quaternius mannequin
 ## dummies approach and stop at arm's length (stage dressing for now).
 
-const MODEL_PATH := "res://assets/hero_tome_v18.glb"  # BASIC capeless Hero + tome left hand above waist (v18)
+const MODEL_PATH := "res://assets/hero_tome_v19.glb"  # v19: study clips baked in (life idle/practice walk/AAA run/cast/jump)
 const COMBAT_ENABLED := true   # THE NINTH PAGE: ward + dash live
 const MAGIC_ENABLED := true    # one basic magical attack (ATK / J)
 const ENEMY_PATH := "res://assets/ninth/skeleton_warrior_anim.glb"
@@ -25,12 +25,13 @@ const MODEL_YAW_OFFSET := 0.0       # verified from player-camera captures
 const WALK_SPEED := 1.30
 const RUN_SPEED := 4.0
 const TURN_SPEED := 8.0
-# Measured stance-foot ground speeds of the baked clips at MODEL_SCALE
-# (Blender, hero_tome_v18): walk 0.58 m/s, run ~2.65 m/s at anim rate
-# 1.0. Playback rate = actual body speed / clip speed, so planted
-# feet stay planted through starts, stops and turns -- no sliding.
-const WALK_CLIP_SPEED := 0.58
-const RUN_CLIP_SPEED := 2.65
+# Measured stance-foot ground speeds of the v19 study clips (Blender):
+# practice walk 0.667, AAA run 2.08 model units/s; x MODEL_SCALE 1.8
+# = 1.20 / 3.74 m/s in game, near WALK/RUN_SPEED so playback rate
+# stays ~1.0. (Old walk constant 0.58 was UNSCALED: legs ran 2.2x
+# too fast -- that was the sliding Johnathan reported 2026-12-16.)
+const WALK_CLIP_SPEED := 1.20
+const RUN_CLIP_SPEED := 3.74
 const GRAVITY := 22.0
 const DIR_NAMES := ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
 
@@ -94,6 +95,10 @@ var parry_queued := false           # pressed mid-swing/dash: fires at recovery
 var parry_count := 0                # test evidence: one parry per press
 var prev_atk_key := false
 var prev_dash_key := false
+var prev_jump_key := false
+var jumping := false
+var jump_queued := false
+const JUMP_VEL := 7.6  # ~1.3 m apex at GRAVITY 22 (proposal)
 
 # touch
 var joy_id := -1
@@ -177,6 +182,7 @@ var joy_knob: Panel
 var atk_btn: Button
 var block_btn: Button
 var dash_btn: Button
+var jump_btn: Button
 var cam_btn: Button
 # Which finger (touch index, or -1 for desktop mouse) owns each hold
 # button. -2 = nobody. Buttons are press-origin hit-tested in _input:
@@ -449,20 +455,35 @@ void fragment() {
 		_cyl(stage, p + Vector3(0, 0.5, 0), 0.36, 1.0, wood_dark)
 		_cyl(stage, p + Vector3(0, 0.78, 0), 0.38, 0.09, stone_dark, false)
 
-	# east platform + ramp (walk up, look over the plaza)
+	# east platform + ramp (walk up, look over the plaza).
+	# Ramp top surface runs flush from ground (x=5.75,y=0) to the
+	# platform top (x=10.75,y=1.22): 13.7 deg, no lip. Visual and
+	# collision share ONE transform -- the old build's _box() left an
+	# invisible UNROTATED slab at y=0.42 across the ramp, which is
+	# why the page up there was unreachable (2026-12-16 feedback).
 	_box(stage, Vector3(13.5, 0.55, -3.5), Vector3(5.5, 1.1, 6), stone)
-	_box(stage, Vector3(13.5, 1.16, -3.5), Vector3(5.7, 0.12, 6.2), cream, false)
-	var ramp := _box(stage, Vector3(9.2, 0.42, -3.5), Vector3(3.6, 0.18, 2.4), wood)
-	ramp.rotation.z = deg_to_rad(17.0)
+	_box(stage, Vector3(13.5, 1.16, -3.5), Vector3(5.5, 0.12, 6.0), cream)  # solid: feet rest ON the slab, not in it
+	var ramp_ang := atan2(1.22, 5.0)
+	var ramp_len := sqrt(5.0 * 5.0 + 1.22 * 1.22)
+	var ramp_center := Vector3(8.25, 0.61, -3.5) \
+		+ Vector3(sin(ramp_ang), -cos(ramp_ang), 0) * 0.09
+	var ramp := _box(stage, ramp_center, Vector3(ramp_len, 0.18, 2.4),
+		wood, false)
+	ramp.rotation.z = ramp_ang
 	var ramp_body := StaticBody3D.new()
-	ramp_body.position = Vector3(9.2, 0.42, -3.5)
-	ramp_body.rotation.z = deg_to_rad(17.0)
+	ramp_body.position = ramp_center
+	ramp_body.rotation.z = ramp_ang
 	var rshape := CollisionShape3D.new()
 	var rbox := BoxShape3D.new()
-	rbox.size = Vector3(3.6, 0.18, 2.4)
+	rbox.size = Vector3(ramp_len, 0.18, 2.4)
 	rshape.shape = rbox
 	ramp_body.add_child(rshape)
 	stage.add_child(ramp_body)
+	# ramp side rails so the way up reads at a glance
+	for rz in [-4.62, -2.38]:
+		var rail := _box(stage, ramp_center + Vector3(0, 0.32, rz + 3.5),
+			Vector3(ramp_len, 0.09, 0.09), wood_dark, false)
+		rail.rotation.z = ramp_ang
 
 	# west benches + lanterns
 	for p in [Vector3(-13, 0, -8), Vector3(-13, 0, 8)]:
@@ -1147,6 +1168,12 @@ func _prepare_animations() -> void:
 		"idle": ["idle", true],
 		"block": ["block", false],
 		"dash": ["dash", false],
+		"cast": ["cast", false],
+		"jump": ["jump", false],
+		"strafe_left": ["strafe_left", true],
+		"strafe_right": ["strafe_right", true],
+		"backpedal": ["backpedal", true],
+		"turn180": ["turn180", false],
 	}
 	for out_name in clips:
 		var src_name: String = clips[out_name][0]
@@ -1170,7 +1197,11 @@ func _prepare_animations() -> void:
 	for pair in [["idle", "walk"], ["walk", "idle"], ["walk", "run"],
 			["run", "walk"], ["idle", "run"], ["run", "idle"],
 			["idle", "block"], ["block", "idle"], ["idle", "dash"],
-			["dash", "idle"], ["run", "dash"], ["walk", "dash"]]:
+			["dash", "idle"], ["run", "dash"], ["walk", "dash"],
+			["idle", "cast"], ["cast", "idle"], ["walk", "cast"],
+			["run", "cast"], ["idle", "jump"], ["walk", "jump"],
+			["run", "jump"], ["jump", "idle"], ["jump", "walk"],
+			["jump", "run"]]:
 		anim.set_blend_time(pair[0], pair[1], 0.28)
 
 func _make_idle(walk: Animation) -> Animation:
@@ -1690,7 +1721,7 @@ func _build_hud() -> void:
 	layer.add_child(hud_dir)
 
 	var hint := Label.new()
-	hint.text = "Tap ATK = Verdant Bolt (marks)  ·  Hold ATK = Bloom Burst  ·  WARD the !  ·  Space = Dash"
+	hint.text = "LMB tap = Bolt · hold = Bloom · RMB drag = camera · Space = Jump · Ctrl = Dash · K = Ward"
 	hint.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
 	hint.position = Vector2(-430, -40)
 	hint.size = Vector2(860, 30)
@@ -1769,6 +1800,23 @@ func _build_hud() -> void:
 	dash_btn.visible = COMBAT_ENABLED
 	layer.add_child(dash_btn)
 
+	jump_btn = Button.new()
+	jump_btn.text = "JUMP"
+	jump_btn.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	jump_btn.position = Vector2(-252, -242)
+	jump_btn.size = Vector2(80, 80)
+	jump_btn.add_theme_font_size_override("font_size", 17)
+	jump_btn.add_theme_stylebox_override("normal",
+		_panel_style(Color(0.42, 0.34, 0.16, 0.78), 40))
+	jump_btn.add_theme_stylebox_override("pressed",
+		_panel_style(Color(0.72, 0.58, 0.25, 0.95), 40))
+	jump_btn.add_theme_stylebox_override("hover",
+		_panel_style(Color(0.42, 0.34, 0.16, 0.78), 40))
+	jump_btn.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	jump_btn.focus_mode = Control.FOCUS_NONE
+	jump_btn.visible = COMBAT_ENABLED
+	layer.add_child(jump_btn)
+
 	cam_btn = Button.new()
 	cam_btn.text = "CAM"
 	cam_btn.set_anchors_preset(Control.PRESET_TOP_RIGHT)
@@ -1804,6 +1852,9 @@ func _button_press(pos: Vector2, finger: int) -> bool:
 		return true
 	if _btn_hit(dash_btn, pos):
 		_press_dash()
+		return true
+	if _btn_hit(jump_btn, pos):
+		jump_queued = true
 		return true
 	if _btn_hit(cam_btn, pos):
 		_reset_camera()
@@ -1841,6 +1892,16 @@ func _input(event: InputEvent) -> void:
 		if e.button_index == MOUSE_BUTTON_LEFT:
 			if e.pressed:
 				if _button_press(e.position, -1):
+					get_viewport().set_input_as_handled()
+				elif atk_touch_id == -2:
+					# Mouse ATK (Johnathan 2026-12-16): LMB anywhere
+					# casts, tap = Bolt, hold = Bloom, facing the
+					# camera aim. Touch has no mouse twin
+					# (emulate_mouse_from_touch=false), so the
+					# movement stick still cannot attack.
+					atk_touch_id = -1
+					_face_camera()
+					_attack_down()
 					get_viewport().set_input_as_handled()
 			elif _button_release(-1):
 				get_viewport().set_input_as_handled()
@@ -1946,6 +2007,15 @@ func _block_held() -> bool:
 func _facing_dir() -> Vector3:
 	return Vector3(sin(player.rotation.y), 0, cos(player.rotation.y))
 
+func _face_camera() -> void:
+	if camera == null:
+		return
+	var fwd := -camera.global_transform.basis.z
+	fwd.y = 0.0
+	if fwd.length() > 0.01:
+		fwd = fwd.normalized()
+		player.rotation.y = atan2(fwd.x, fwd.z) - MODEL_YAW_OFFSET
+
 func _attack_down() -> void:
 	if not MAGIC_ENABLED or atk_held:
 		return
@@ -1984,8 +2054,10 @@ func _start_cast(seg: int = 1) -> void:
 	cast_done = [false, false, false]
 	attack_dir = _facing_dir()
 	state = "cast"
-	anim.play("idle", 0.18)
-	anim_scale = 1.0
+	# v19 study cast clip (overlap wave), sped to CAST_LEN
+	anim.play("cast" if anim.has_animation("cast") else "idle", 0.10)
+	anim.seek(0.0, true)
+	anim_scale = 2.35
 
 func _cast_bloom() -> void:
 	# Bloom Burst: detonates Verdant Marks at range, roots the rest
@@ -2074,6 +2146,8 @@ func _start_parry() -> void:
 func _press_dash() -> void:
 	if not COMBAT_ENABLED:
 		return
+	jumping = false
+	player.floor_snap_length = 0.35
 	if dash_cd > 0.0 or state == "dash":
 		return
 	var inp := _read_input()
@@ -2151,9 +2225,9 @@ func _process(delta: float) -> void:
 			tome_light.light_energy = 0.0
 
 func _update_cast_pose() -> void:
-	# Right arm raises toward the target while casting (the basic
-	# model has no cast clip; idle carries the body, this carries
-	# the gesture). Envelope peaks as the bolt looses.
+	# v19: real cast clip carries the gesture; procedural raise retired
+	# (it double-posed the arm through the tome). Kept as a no-op hook.
+	return
 	if skeleton == null or attack_seg == 0:
 		return
 	var f := clampf(attack_t / CAST_LEN, 0.0, 1.0)
@@ -2221,12 +2295,17 @@ func _physics_process(delta: float) -> void:
 		var atk_key := Input.is_physical_key_pressed(KEY_J) \
 			or Input.is_joy_button_pressed(0, JOY_BUTTON_X)
 		if atk_key and not prev_atk_key:
+			_face_camera()
 			_attack_down()
 		elif not atk_key and prev_atk_key:
 			_attack_up()
 		prev_atk_key = atk_key
-		var dash_key := Input.is_physical_key_pressed(KEY_SPACE) \
-			or Input.is_joy_button_pressed(0, JOY_BUTTON_A) \
+		var jump_key := Input.is_physical_key_pressed(KEY_SPACE) \
+			or Input.is_joy_button_pressed(0, JOY_BUTTON_A)
+		if jump_key and not prev_jump_key:
+			jump_queued = true
+		prev_jump_key = jump_key
+		var dash_key := Input.is_physical_key_pressed(KEY_CTRL) \
 			or Input.is_joy_button_pressed(0, JOY_BUTTON_RIGHT_SHOULDER)
 		if dash_key and not prev_dash_key:
 			_press_dash()
@@ -2353,16 +2432,33 @@ func _physics_process(delta: float) -> void:
 		accel = 8.5
 	elif target_speed < cur_speed:
 		accel = 7.5
+	if jumping:
+		accel = 3.2  # air control: steer, don't teleport
 	hv = hv.move_toward(Vector2(wish.x, wish.z) * target_speed,
 		accel * delta)
 	vel.x = hv.x
 	vel.z = hv.y
-	if player.is_on_floor():
+	# --- jump (Space / gamepad A / JUMP button) ---
+	if jump_queued and player.is_on_floor() and not jumping:
+		jumping = true
+		vel.y = JUMP_VEL
+		player.floor_snap_length = 0.0
+		state = "jump"
+		anim.play("jump" if anim.has_animation("jump") else "run", 0.08)
+		anim.seek(8.0 / 24.0, true)  # skip most anticipation crouch
+		anim_scale = 1.5
+		_play_sfx("swing", -18.0, 1.25)
+	elif player.is_on_floor() and not jumping:
 		vel.y = -0.5
 	else:
 		vel.y -= GRAVITY * delta
+	jump_queued = false
 	player.velocity = vel
 	player.move_and_slide()
+	if jumping and player.is_on_floor() and player.velocity.y <= 0.0:
+		jumping = false
+		player.floor_snap_length = 0.35
+		state = "idle"
 
 	if wish != Vector3.ZERO:
 		var target_yaw := atan2(wish.x, wish.z) - MODEL_YAW_OFFSET
@@ -2374,6 +2470,11 @@ func _physics_process(delta: float) -> void:
 	# walks up into the run and settles back through walk to idle.
 	var speed_now := Vector2(player.velocity.x,
 		player.velocity.z).length()
+	if jumping:
+		anim_scale = 1.5
+		_update_camera(delta)
+		_update_hud()
+		return
 	if wish == Vector3.ZERO and speed_now < 0.18:
 		new_state = "idle"
 	elif speed_now > 2.25 or (state == "run" and speed_now > 1.95
@@ -2593,8 +2694,9 @@ func _run_test() -> void:
 	var anim_names := anim.get_animation_list()
 	var basic_ok: bool = tome_node != null and sword_node == null \
 		and "idle" in anim_names and "walk" in anim_names \
-		and "run" in anim_names and atk_btn.visible \
-		and block_btn.visible and dash_btn.visible \
+		and "run" in anim_names and "cast" in anim_names \
+		and "jump" in anim_names and atk_btn.visible \
+		and block_btn.visible and dash_btn.visible and jump_btn.visible \
 		and pages.size() == 3 and enemies.size() == 3
 	print("BASIC anims=", anim_names, " tome=", tome_node != null,
 		" sword=", sword_node != null,
@@ -2662,8 +2764,9 @@ func _run_test() -> void:
 	# from a frozen pre-fix snapshot and brought the bug back (touch
 	# mouse-twin = left-click attack). Now emulate_mouse_from_touch is
 	# off and buttons are press-origin/finger-id routed in _input.
-	# Simulate short + long stick touches (with mouse twins, in case
-	# emulation ever returns) dragged right across the ATK button.
+	# Simulate short + long stick TOUCHES dragged across ATK. No mouse
+	# twin: emulate_mouse_from_touch=false and LMB is now real ATK,
+	# so a synthetic mouse press would be a genuine attack input.
 	for hold_frames in [5, 30]:
 		var tp := Vector2(200, 500)
 		var touch := InputEventScreenTouch.new()
@@ -2672,12 +2775,6 @@ func _run_test() -> void:
 		touch.pressed = true
 		_input(touch)
 		_unhandled_input(touch)
-		var mb := InputEventMouseButton.new()
-		mb.button_index = MOUSE_BUTTON_LEFT
-		mb.position = tp
-		mb.pressed = true
-		_input(mb)
-		_unhandled_input(mb)
 		var drag := InputEventScreenDrag.new()
 		drag.index = 0
 		drag.position = atk_btn.get_global_rect().get_center()
@@ -2689,10 +2786,6 @@ func _run_test() -> void:
 		touch.position = atk_btn.get_global_rect().get_center()
 		_input(touch)
 		_unhandled_input(touch)
-		mb.pressed = false
-		mb.position = atk_btn.get_global_rect().get_center()
-		_input(mb)
-		_unhandled_input(mb)
 		for f in 10:
 			await get_tree().physics_frame
 		var sok: bool = attack_seg == 0 and not atk_held and state == "idle"
@@ -2798,6 +2891,64 @@ func _run_test() -> void:
 	if not enemy_ok:
 		fails += 1
 	enemies_active = false
+	# --- mouse ATK: LMB anywhere casts (tap = bolt)
+	player.global_position = Vector3(0, 0.05, 2.8)
+	player.velocity = Vector3.ZERO
+	player.rotation.y = 0.0
+	cam_yaw = 0.0
+	_update_camera(1.0)
+	ink = 100.0
+	var casts_before := spells_cast
+	var mb2 := InputEventMouseButton.new()
+	mb2.button_index = MOUSE_BUTTON_LEFT
+	mb2.position = Vector2(640, 360)
+	mb2.pressed = true
+	_input(mb2)
+	for f in 5:
+		await get_tree().physics_frame
+	mb2.pressed = false
+	_input(mb2)
+	for f in 70:
+		await get_tree().physics_frame
+	var mouse_ok: bool = spells_cast == casts_before + 1 and state == "idle"
+	print("MOUSE_ATK casts=", spells_cast, " state=", state, " ",
+		"OK" if mouse_ok else "FAIL")
+	if not mouse_ok:
+		fails += 1
+	# --- ramp: walk from plaza up to the east platform page
+	player.global_position = Vector3(4.6, 0.05, -3.5)
+	player.velocity = Vector3.ZERO
+	cam_yaw = -PI / 2.0  # camera looks +X (east, up the ramp)
+	_update_camera(1.0)
+	test_input = Vector2(0, 1)
+	for f in 60 * 6:
+		await get_tree().physics_frame
+		if player.global_position.x > 12.6:
+			break
+	test_input = Vector2.ZERO
+	for f in 30:
+		await get_tree().physics_frame
+	var ramp_ok: bool = player.global_position.y > 1.05 \
+		and player.global_position.x > 11.0
+	print("RAMP pos=", player.global_position, " ",
+		"OK" if ramp_ok else "FAIL")
+	if not ramp_ok:
+		fails += 1
+	await _shot("ramp_top")
+	# --- jump: rises, lands back on the platform
+	var y0 := player.global_position.y
+	jump_queued = true
+	var apex := y0
+	for f in 90:
+		await get_tree().physics_frame
+		apex = maxf(apex, player.global_position.y)
+	var jump_ok: bool = apex > y0 + 0.85 and not jumping \
+		and absf(player.global_position.y - y0) < 0.25
+	print("JUMP apex=", snappedf(apex - y0, 0.01), " landed_y=",
+		snappedf(player.global_position.y, 0.01), " ",
+		"OK" if jump_ok else "FAIL")
+	if not jump_ok:
+		fails += 1
 	# --- pages -> shrine -> warden -> victory
 	for pg in pages:
 		var pp: Vector3 = pg["pos"]
