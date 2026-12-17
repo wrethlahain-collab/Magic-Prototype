@@ -540,3 +540,87 @@ dummy hit pop). Web export PCK 6,245,848 B, stamp 20261216magic2,
 pushed to Magic-Prototype Pages.
 Flags: walk/run speeds, cast timing, bolt speed/knock are first-touch
 proposals; cast arm raise is subtle from behind; no mana/HP yet.
+
+## v1.0.0 — THE NINTH PAGE (lead game build, 2026-12-16)
+Johnathan 18:19 CST: "start working on a game. you will be the lead
+on this one. 3rd person. magic system but the rest is up to you.
+use what you learn in your pursuit of mastery and show me through
+application. I'll give feedback."
+Design: dusk shrine-garden action slice. The tome's ninth page was
+torn out; recover 3 torn pages from skeleton page-guards, return
+them to Guanyin's shrine, face the devil Warden. Cast: uploaded
+skeleton/devil/guanyin models de-glossed + texture-downscaled
+(15MB -> 1.8MB), Hero idle/walk/run retargeted onto their Mixamo
+rigs. Magic system: tap ATK = Verdant Bolt (marks, +Ink on hit),
+hold ATK = Bloom Burst (detonates marks 3dmg + root, close AoE),
+WARD parry inside the telegraph = perfect ward (+30 Ink, stagger,
+brief slow-mo), DASH slips strikes. Ink is the one resource.
+Enemies: approach -> telegraphed windup (lean back, red ring, !)
+-> strike -> recover; boss adds charge + enrage under half HP.
+HP/Ink bars, objective line, banners, death respawn at south.
+Applied study: stride-matched locomotion kept, anticipation/
+overlap cast + enemy windups, coverage states, set-piece shrine,
+one-resource economy, telegraph->answer combat grammar.
+Verified: scripted --test PASS (8 dirs, run, stick-no-attack,
+bolt marks guard 4->3, bloom detonates to death, perfect ward
+hp100/ink+30/stagger, guards walk+windup, pages 3/3, shrine ->
+warden spawns, victory phase 3). Plates eyeballed (ninth_shrine/
+ninth_bolt/ninth_guard). Web stamp 20261216magic3 pushed to
+Magic-Prototype Pages, live title verified "The Ninth Page".
+APK build/TheNinthPage_v1.0.0.apk debug-signed, apksigner PASS.
+Flags: numbers first-touch proposals; cast arm subtle from behind;
+guard idle pose from retarget; no save/levels beyond the slice;
+boss charge/enrage untested by human hands yet.
+
+## v1.1.0 — feedback fixes (2026-12-16 18:31)
+Johnathan: mouse ATK needed; old animations sliding/clipping, want
+the new study stuff; last page unreachable (ramp, no jump).
+- Mouse ATK: LMB anywhere tap=Bolt hold=Bloom, faces camera aim;
+  RMB drag camera. Touch stick still cannot attack (no mouse twin).
+- Model v19 (build_hero_v19.py): study clips baked in — life idle,
+  practice walk, AAA run (elbows fixed), cast overlap, jump,
+  strafe/backpedal/turn180 carried. Tome hand pinned in block/dash
+  (was swinging behind torso = clipping). Slide root cause: walk
+  clip-speed constant 0.58 was unscaled (legs 2.2x too fast);
+  v19 measured 1.20 walk / 3.74 run m/s in game.
+- Ramp root cause: _box() left an invisible UNROTATED collision slab
+  across the ramp. Rebuilt flush ground->platform top at 13.7 deg,
+  slab solid, side rails. Jump added: Space/gamepad A/JUMP button,
+  practice_jump clip, dash moved to Ctrl/RB/touch DASH.
+Verified: --test PASS incl. MOUSE_ATK, RAMP walk-up pos y=1.20,
+JUMP apex 1.38 landed, stick-no-attack, bolt/bloom/ward/pages/
+warden/victory. Web stamp 20261216magic4 pushed Magic-Prototype
+Pages, live index + last PCK chunk verified. PCK 8,071,584 B.
+Flags: jump/cast timing first-touch; white underskirt still pokes
+at skirt split in deep poses; strafe/backpedal/turn clips in model
+not yet bound to a lock-on state.
+
+## v1.2.0 — gait/cast re-author + Warden phase 2 (2026-12-16 18:48 feedback)
+Johnathan beat the Warden, then: attack/run primitive, right foot
+sticking out, gait jaunted, hands folding/clipping not a real arc;
+boss surprise + charge liked, wants more.
+Diagnosis (measured v19): right toe yaw -60deg every clip (foot
+orientation never set, base pose inherited); knees locked 175deg
+(ankle targets beyond leg reach); cast hand path cosine keys on a
+chord, elbow 71-175deg.
+- Model v20 (build_hero_v20.py): feet oriented every frame,
+  symmetric +-7deg turnout; run 20f amp 0.220 stance 0.29 hips
+  lower inside leg reach, walk 22f amp 0.17; cast 36f Catmull-Rom
+  arc gather->draw->sweep->thrust (release f18)->follow-through,
+  torso coil lag, fingers curl/open, tome pinned, hand-tome
+  clearance 0.089. Toe yaw L +6..+11 / R -10..-6 run; elbows
+  run 88-100, cast 90-140. Clip speeds walk 1.15 / run 3.28 m/s.
+  Cast step-in added in code (weight travels with the arc).
+- Warden phase 2 at half HP: tears the page, summons 2 Page
+  Wraiths, breath window; Ink Nova (0.85s ground-ring telegraph
+  radius 4.2, dash slips / timed ward staggers / 16 dmg standing);
+  charges come in pairs with trail rings.
+Verified: --test PASS incl. WARDEN_PHASE2 summoned=2,
+WARDEN_NOVA hp=100 boss=stagger, pages/warden/victory; run plate
+eyeballed (feet straight from behind); contact sheet eyeballed.
+Web stamp 20261216magic5 pushed Magic-Prototype Pages, live
+index + all 6 PCK chunks byte-identical. APK
+build/TheNinthPage_v1.2.0.apk debug-signed, apksigner PASS v2+v3.
+Flags: run crouchier (leg reach); strafe/backpedal/turn180 still
+carry old right-toe yaw (unbound clips); cast cocked hand claw
+pose weakest; nova/phase2 numbers first-touch proposals.

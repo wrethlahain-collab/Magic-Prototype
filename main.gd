@@ -14,7 +14,7 @@ extends Node3D
 ## The north post is a wooden practice dummy; two Quaternius mannequin
 ## dummies approach and stop at arm's length (stage dressing for now).
 
-const MODEL_PATH := "res://assets/hero_tome_v19.glb"  # v19: study clips baked in (life idle/practice walk/AAA run/cast/jump)
+const MODEL_PATH := "res://assets/hero_tome_v20.glb"  # v20: feet oriented symmetric, gait inside leg reach, cast arc
 const COMBAT_ENABLED := true   # THE NINTH PAGE: ward + dash live
 const MAGIC_ENABLED := true    # one basic magical attack (ATK / J)
 const ENEMY_PATH := "res://assets/ninth/skeleton_warrior_anim.glb"
@@ -25,13 +25,12 @@ const MODEL_YAW_OFFSET := 0.0       # verified from player-camera captures
 const WALK_SPEED := 1.30
 const RUN_SPEED := 4.0
 const TURN_SPEED := 8.0
-# Measured stance-foot ground speeds of the v19 study clips (Blender):
-# practice walk 0.667, AAA run 2.08 model units/s; x MODEL_SCALE 1.8
-# = 1.20 / 3.74 m/s in game, near WALK/RUN_SPEED so playback rate
-# stays ~1.0. (Old walk constant 0.58 was UNSCALED: legs ran 2.2x
-# too fast -- that was the sliding Johnathan reported 2026-12-16.)
-const WALK_CLIP_SPEED := 1.20
-const RUN_CLIP_SPEED := 3.74
+# Measured stance-foot ground speeds of the v20 clips (Blender):
+# walk 0.639, run 1.821 model units/s; x MODEL_SCALE 1.8
+# = 1.15 / 3.28 m/s in game. Playback rate follows actual speed,
+# so feet plant through starts/stops/turns (no slide).
+const WALK_CLIP_SPEED := 1.15
+const RUN_CLIP_SPEED := 3.28
 const GRAVITY := 22.0
 const DIR_NAMES := ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
 
@@ -1310,6 +1309,24 @@ func _spawn_enemy(pos: Vector3, kind: String, label_text: String) -> Dictionary:
 	mark_ring.position.y = 0.09
 	mark_ring.visible = false
 	body.add_child(mark_ring)
+	var nova_ring: MeshInstance3D = null
+	if kind == "devil":
+		# ground telegraph for Ink Nova: the ring IS the danger radius
+		nova_ring = MeshInstance3D.new()
+		var nt := TorusMesh.new()
+		nt.inner_radius = 4.05
+		nt.outer_radius = 4.20
+		nt.rings = 48
+		nt.ring_segments = 6
+		var nm := StandardMaterial3D.new()
+		nm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		nm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		nm.albedo_color = Color(0.85, 0.20, 0.14, 0.0)
+		nt.material = nm
+		nova_ring.mesh = nt
+		nova_ring.position.y = 0.06
+		nova_ring.visible = false
+		body.add_child(nova_ring)
 	var label := Label3D.new()
 	label.text = label_text
 	label.font_size = 56
@@ -1354,9 +1371,10 @@ func _spawn_enemy(pos: Vector3, kind: String, label_text: String) -> Dictionary:
 		"jitter": randf_range(0.92, 1.10), "arrived": false,
 		"hit_t": 0.0, "flash_t": 0.0, "mark_t": 0.0, "root_t": 0.0,
 		"death_t": 0.0, "mats": enemy_mats, "ring_mat": ring_mat,
-		"mark_ring": mark_ring, "label": label, "bang": bang,
+		"mark_ring": mark_ring, "nova_ring": nova_ring, "label": label, "bang": bang,
 		"label_text": label_text, "home": pos, "charge_cd": 3.0,
-		"phase": randf() * TAU}
+		"phase": randf() * TAU, "nova_cd": 5.0, "charges_left": 1,
+		"phase2": false, "trail_t": 0.0}
 	enemies.append(e)
 	_refresh_enemy_label(e)
 	return e
@@ -1397,6 +1415,9 @@ func _damage_enemy(e: Dictionary, dmg: int, dir: Vector3, knock: float,
 			hp = minf(100.0, hp + 15.0)
 	else:
 		e["hit_t"] = 0.38
+		if e["kind"] == "devil" and not e.get("phase2", false) \
+				and int(e["hp"]) <= 8:
+			_warden_phase2(e)
 		if e["state"] == "windup" and dmg >= 3:
 			e["state"] = "recover"
 			e["t"] = 0.0
@@ -1429,6 +1450,65 @@ func _enemy_strike(e: Dictionary) -> void:
 	if state == "parry":
 		dmg *= 0.25
 	_hurt_player(dmg, body.global_position)
+
+func _warden_phase2(e: Dictionary) -> void:
+	# Half health: he tears the page. Two wraiths answer, he takes a
+	# breath (player's window), then charges come in pairs and the
+	# Ink Nova joins the rotation. Surprise, but every new verb is
+	# still telegraphed before it can hurt.
+	e["phase2"] = true
+	e["state"] = "recover"
+	e["t"] = -0.8  # longer breath: read the new board
+	e["bang"].visible = false
+	if e.get("nova_ring") != null:
+		e["nova_ring"].visible = false
+	_banner("THE WARDEN TEARS THE PAGE")
+	_play_sfx("cast2", -8.0, 0.5)
+	var bp: Vector3 = e["body"].global_position
+	for side in [-1.0, 1.0]:
+		var w := _spawn_enemy(bp + Vector3(side * 3.2, 0.05, 1.5),
+			"skeleton", "PAGE WRAITH")
+		w["home"] = w["body"].global_position
+
+func _warden_nova(e: Dictionary) -> void:
+	# Expanding ink ring to the telegraphed radius. Dash slips it,
+	# a timed WARD drinks it and staggers him, standing in it hurts.
+	var body: CharacterBody3D = e["body"]
+	var ring := MeshInstance3D.new()
+	var torus := TorusMesh.new()
+	torus.inner_radius = 0.85
+	torus.outer_radius = 1.0
+	torus.rings = 48
+	torus.ring_segments = 6
+	var rm := StandardMaterial3D.new()
+	rm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	rm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	rm.albedo_color = Color(0.85, 0.25, 0.18, 0.9)
+	torus.material = rm
+	ring.mesh = torus
+	add_child(ring)
+	ring.global_position = body.global_position + Vector3(0, 0.35, 0)
+	spell_effects.append({"node": ring, "ring": ring, "mat": rm,
+		"t": 0.0, "life": 0.55, "max_scale": 4.2})
+	_play_sfx("magic_hit", -6.0, 0.6)
+	var to_hero := player.global_position - body.global_position
+	to_hero.y = 0.0
+	if to_hero.length() > 4.2:
+		_banner("OUT OF THE INK")
+		return
+	if state == "dash":
+		_banner("SLIPPED IT")
+		return
+	if state == "parry" and parry_t < 0.40:
+		ink = minf(100.0, ink + 30.0)
+		e["state"] = "stagger"
+		e["t"] = 0.0
+		slowmo_until = Time.get_ticks_msec() + 260
+		Engine.time_scale = 0.32
+		_banner("PERFECT WARD  ·  +30 INK")
+		_play_sfx("parry", -6.0, 1.3)
+		return
+	_hurt_player(8.0 if state == "parry" else 16.0, body.global_position)
 
 func _hurt_player(dmg: float, from_pos: Vector3) -> void:
 	hp -= dmg
@@ -1475,6 +1555,7 @@ func _update_enemies(delta: float) -> void:
 			if float(e["mark_t"]) <= 0.0:
 				e["mark_ring"].visible = false
 		e["charge_cd"] = maxf(0.0, float(e["charge_cd"]) - delta)
+		e["nova_cd"] = maxf(0.0, float(e.get("nova_cd", 5.0)) - delta)
 		var to_hero := player.global_position - body.global_position
 		to_hero.y = 0.0
 		var dist := to_hero.length()
@@ -1505,7 +1586,18 @@ func _update_enemies(delta: float) -> void:
 							and float(e["charge_cd"]) <= 0.0:
 						e["state"] = "charge_windup"
 						e["t"] = 0.0
+						e["charges_left"] = 2 if e.get("phase2", false) else 1
 						e["bang"].visible = true
+						_play_sfx("cast2", -14.0, 0.45)
+					elif e["kind"] == "devil" and e.get("phase2", false) \
+							and dist > 2.6 and dist < 6.5 \
+							and float(e.get("nova_cd", 0.0)) <= 0.0:
+						e["state"] = "nova_windup"
+						e["t"] = 0.0
+						e["bang"].visible = true
+						if e.get("nova_ring") != null:
+							e["nova_ring"].visible = true
+						_play_sfx("cast3", -14.0, 0.5)
 				else:
 					vel.x = move_toward(vel.x, 0.0, 10.0 * delta)
 					vel.z = move_toward(vel.z, 0.0, 10.0 * delta)
@@ -1554,21 +1646,66 @@ func _update_enemies(delta: float) -> void:
 					e["t"] = 0.0
 					e["bang"].visible = false
 					e["charge_dir"] = dir
+			"nova_windup":
+				# ink gathers: ring fades in at full radius, he rears up
+				pivot.rotation.x = lerpf(pivot.rotation.x, -0.45, delta * 6.0)
+				vel.x = move_toward(vel.x, 0.0, 12.0 * delta)
+				vel.z = move_toward(vel.z, 0.0, 12.0 * delta)
+				if e.get("nova_ring") != null:
+					var nm: StandardMaterial3D = e["nova_ring"].mesh.material
+					nm.albedo_color.a = clampf(float(e["t"]) / 0.85, 0.0, 1.0) * 0.85
+				if float(e["t"]) > 0.85:
+					e["bang"].visible = false
+					if e.get("nova_ring") != null:
+						e["nova_ring"].visible = false
+					e["nova_cd"] = 7.0
+					e["state"] = "recover"
+					e["t"] = 0.0
+					_warden_nova(e)
 			"charging":
 				var cd: Vector3 = e.get("charge_dir", dir)
 				vel.x = cd.x * 6.4
 				vel.z = cd.z * 6.4
 				want_anim = "run"
 				pivot.rotation.x = 0.30
+				e["trail_t"] = float(e.get("trail_t", 0.0)) - delta
+				if float(e["trail_t"]) <= 0.0:
+					e["trail_t"] = 0.09
+					var tr := MeshInstance3D.new()
+					var tt := TorusMesh.new()
+					tt.inner_radius = 0.42
+					tt.outer_radius = 0.52
+					tt.rings = 24
+					tt.ring_segments = 6
+					var tm := StandardMaterial3D.new()
+					tm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+					tm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+					tm.albedo_color = Color(0.85, 0.25, 0.18, 0.55)
+					tt.material = tm
+					tr.mesh = tt
+					add_child(tr)
+					tr.global_position = body.global_position + Vector3(0, 0.10, 0)
+					spell_effects.append({"node": tr, "ring": tr, "mat": tm,
+						"t": 0.0, "life": 0.40, "max_scale": 1.6})
+				var charge_done := false
 				if dist < 2.1:
 					_enemy_strike(e)
-					e["state"] = "recover"
-					e["t"] = 0.0
-					e["charge_cd"] = 4.5
+					charge_done = true
 				elif float(e["t"]) > 1.15:
-					e["state"] = "recover"
-					e["t"] = 0.0
-					e["charge_cd"] = 4.5
+					charge_done = true
+				if charge_done:
+					e["charges_left"] = int(e.get("charges_left", 1)) - 1
+					if int(e["charges_left"]) > 0 and e["alive"]:
+						# phase 2: the second charge comes on a shorter
+						# tell, aimed fresh -- dash sideways, not back
+						e["state"] = "charge_windup"
+						e["t"] = 0.30
+						e["bang"].visible = true
+						_play_sfx("cast2", -14.0, 0.5)
+					else:
+						e["state"] = "recover"
+						e["t"] = 0.0
+						e["charge_cd"] = 4.5
 		if float(e["root_t"]) > 0.0:
 			e["root_t"] = float(e["root_t"]) - delta
 			vel.x = 0.0
@@ -1582,7 +1719,7 @@ func _update_enemies(delta: float) -> void:
 		body.velocity = vel
 		body.move_and_slide()
 		e["arrived"] = dist <= ENEMY_STOP_DIST + 0.3
-		if dist > 0.01 and e["state"] in ["approach", "windup", "charge_windup"]:
+		if dist > 0.01 and e["state"] in ["approach", "windup", "charge_windup", "nova_windup"]:
 			var target_yaw := atan2(dir.x, dir.z)
 			body.rotation.y = lerp_angle(body.rotation.y, target_yaw,
 				1.0 - exp(-6.0 * delta))
@@ -2082,7 +2219,7 @@ func _cast_bloom() -> void:
 	spell_effects.append({"node": ring, "ring": ring, "mat": rm,
 		"t": 0.0, "life": 0.55, "max_scale": 4.2})
 	var hit_any := false
-	for e in enemies:
+	for e in enemies.duplicate():
 		if not e["alive"]:
 			continue
 		var to: Vector3 = e["body"].global_position - origin
@@ -2363,9 +2500,11 @@ func _physics_process(delta: float) -> void:
 				_cast_bloom()
 			else:
 				_cast_spell(1)
-		# planted: eases to a stop, no stick steering while casting
+		# step-in: weight travels with the cast arc (gather, thrust,
+		# settle), no stick steering while casting
 		var vel := player.velocity
-		var hv := Vector2(vel.x, vel.z).move_toward(Vector2.ZERO, 10.0 * delta)
+		var step := attack_dir * 1.35 * sin(PI * clampf(attack_t / CAST_LEN, 0.0, 1.0))
+		var hv := Vector2(vel.x, vel.z).move_toward(Vector2(step.x, step.z), 14.0 * delta)
 		vel.x = hv.x
 		vel.z = hv.y
 		vel.y = -0.5 if player.is_on_floor() else vel.y - GRAVITY * delta
@@ -2972,6 +3111,37 @@ func _run_test() -> void:
 		fails += 1
 	await _shot("ninth_warden")
 	if boss_ok:
+		# phase 2: crossing half health summons two wraiths
+		var enemies_before := enemies.size()
+		_damage_enemy(boss, 8, Vector3(0, 0, 1), 0.0, false)
+		var p2_ok: bool = boss.get("phase2", false) \
+			and enemies.size() == enemies_before + 2
+		print("WARDEN_PHASE2 summoned=", enemies.size() - enemies_before,
+			" ", "OK" if p2_ok else "FAIL")
+		if not p2_ok:
+			fails += 1
+		# nova: telegraph, then a ward inside it staggers him
+		enemies_active = true
+		player.global_position = boss["body"].global_position + Vector3(0, 0.05, 3.4)
+		player.velocity = Vector3.ZERO
+		boss["state"] = "nova_windup"
+		boss["t"] = 0.0
+		boss["bang"].visible = true
+		if boss.get("nova_ring") != null:
+			boss["nova_ring"].visible = true
+		hp = 100.0
+		for f in 42:
+			await get_tree().physics_frame
+		_press_parry()
+		for f in 30:
+			await get_tree().physics_frame
+		var nova_ok: bool = hp == 100.0 and boss["state"] == "stagger"
+		print("WARDEN_NOVA hp=", hp, " boss=", boss["state"],
+			" ", "OK" if nova_ok else "FAIL")
+		if not nova_ok:
+			fails += 1
+		Engine.time_scale = 1.0
+		enemies_active = false
 		_damage_enemy(boss, 99, Vector3(0, 0, 1), 1.0, false)
 	var win_ok: bool = phase == 3
 	print("VICTORY phase=", phase, " ", "OK" if win_ok else "FAIL")
