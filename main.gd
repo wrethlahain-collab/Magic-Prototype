@@ -98,6 +98,11 @@ var prev_dash_key := false
 var prev_jump_key := false
 var prev_pause_key := false
 var prev_mute_key := false
+# Mouse look (Johnathan 2026-12-16): pointer captured during play so
+# the camera turns without click-drag. Released for title/pause/end.
+var mouse_capture_wanted := false
+var mouse_capture_seen := false
+var test_mouse_captured := false  # scripted-test stand-in for pointer lock
 var jumping := false
 var jump_queued := false
 const JUMP_VEL := 7.6  # ~1.3 m apex at GRAVITY 22 (proposal)
@@ -149,6 +154,7 @@ var sky_mat_ref: ProceduralSkyMaterial
 var hud_lore: Label
 var lore_t := 0.0
 var title_overlay: Control
+var title_continue_verse := 0  # >1 when a save offers Continue
 var end_overlay: Control
 var pause_overlay: Control
 var music_player: AudioStreamPlayer
@@ -174,6 +180,16 @@ var queued_seg := 0
 var banner_t := 0.0
 var hurt_flash_t := 0.0
 var slowmo_until := 0
+# --- v2.1.0 game feel: hitstop, camera shake, floating popups ---
+# Hitstop is a brief real-time dip of Engine.time_scale on the payoff
+# beats (bloom, kill, hurt). One arbiter in _process owns time_scale:
+# perfect-ward slow-mo outranks hitstop, hitstop outranks 1.0, and
+# expiry always restores 1.0 -- it can never stick or fight the ward.
+var hitstop_until := 0
+var hitstop_scale := 1.0
+var shake_amp := 0.0
+var popups: Array = []  # {node: Label3D, t, life}
+var hud_hint: Label
 var hud_objective: Label
 var hud_banner: Label
 var hud_hp: ProgressBar
@@ -273,6 +289,8 @@ func _ready() -> void:
 		_build_title()
 		if "--titleshot" in OS.get_cmdline_user_args():
 			_title_shot()
+		elif "--titletest" in OS.get_cmdline_user_args():
+			_title_test()
 	if test_mode:
 		_run_test()
 	elif "--ninthshot" in OS.get_cmdline_user_args():
@@ -728,6 +746,8 @@ func _build_sfx() -> void:
 	sfx_streams["magic_hit"] = _synth_magic(990.0, 0.30, 444, true)
 	sfx_streams["swing"] = _synth_whoosh(0.22, 900.0, 2600.0, 999)
 	sfx_streams["parry"] = _synth_clang()
+	sfx_streams["kill"] = _synth_magic(392.0, 0.55, 555, true)
+	sfx_streams["page"] = _synth_magic(1174.0, 0.65, 777)
 	for i in 8:
 		var pl := AudioStreamPlayer.new()
 		pl.bus = "Master"
@@ -1437,6 +1457,11 @@ func _spawn_enemy(pos: Vector3, kind: String, label_text: String, opts: Dictiona
 							a.track_set_key_value(t, k, Vector3(first.x, v.y, first.z))
 		eanim.set_blend_time("walk", "idle", 0.25)
 		eanim.set_blend_time("idle", "walk", 0.25)
+		if eanim.has_animation("attack"):
+			for other in ["idle", "walk", "run"]:
+				if eanim.has_animation(other):
+					eanim.set_blend_time(other, "attack", 0.10)
+					eanim.set_blend_time("attack", other, 0.18)
 		eanim.play("idle")
 	var e := {"body": body, "pivot": pivot, "anim": eanim, "kind": kind,
 		"hp": int(opts.get("hp", 4 if kind == "skeleton" else 16)),
@@ -1458,13 +1483,14 @@ func _spawn_enemy(pos: Vector3, kind: String, label_text: String, opts: Dictiona
 func _refresh_enemy_label(e: Dictionary) -> void:
 	var pips := ""
 	for i in int(e["max_hp"]):
-		pips += "●" if i < int(e["hp"]) else "○"
+		pips += "#" if i < int(e["hp"]) else "-"
 	e["label"].text = e["label_text"] + "\n" + pips
 
 func _damage_enemy(e: Dictionary, dmg: int, dir: Vector3, knock: float,
 		mark: bool) -> void:
 	if not e.get("alive", false):
 		return
+	var was_marked := float(e.get("mark_t", 0.0)) > 0.0
 	e["hp"] = int(e["hp"]) - dmg
 	e["flash_t"] = 0.22
 	if mark:
@@ -1482,18 +1508,33 @@ func _damage_enemy(e: Dictionary, dmg: int, dir: Vector3, knock: float,
 		e["label"].visible = false
 		body.collision_layer = 0
 		body.collision_mask = 0
-		_play_sfx("magic_hit", -5.0, 0.55)
+		_play_sfx("kill", -5.0, 0.8 if e.get("boss", false) else 1.0)
+		_hitstop(0.08, 170) if e.get("boss", false) else _hitstop(0.14, 95)
+		_shake(0.12 if e.get("boss", false) else 0.055)
+		_pop_text(body.global_position + Vector3(0, 2.3, 0),
+			"-%d" % dmg, Color(0.55, 1.0, 0.62), 1.25)
 		if e.get("boss", false):
 			_on_warden_falls()
 		elif e["kind"] == "devil":
+			_pop_text(body.global_position + Vector3(0, 2.85, 0),
+				"+25 INK", Color(0.65, 1.0, 0.72), 1.0)
 			_banner("ACOLYTE UNWRITTEN  ·  +25 INK")
 			ink = minf(ink_max, ink + 25.0)
 			hp = minf(100.0, hp + 15.0)
 		else:
+			_pop_text(body.global_position + Vector3(0, 2.85, 0),
+				"+15 VIGOUR", Color(0.65, 1.0, 0.72), 1.0)
 			_banner("GUARD DOWN  ·  +15 VIGOUR")
 			hp = minf(100.0, hp + 15.0)
 	else:
 		e["hit_t"] = 0.38
+		_pop_text(body.global_position + Vector3(0, 2.3, 0),
+			"-%d" % dmg,
+			Color(0.55, 1.0, 0.62) if dmg >= 3 else Color(0.92, 0.97, 0.88),
+			1.15 if dmg >= 3 else 0.9)
+		if mark and not was_marked:
+			_pop_text(body.global_position + Vector3(0, 2.85, 0),
+				"MARKED", Color(0.45, 1.0, 0.58), 0.95)
 		if e.get("boss", false) and not e.get("phase2", false) \
 				and int(e["hp"]) * 2 <= int(e["max_hp"]):
 			_warden_phase2(e)
@@ -1526,6 +1567,9 @@ func _enemy_strike(e: Dictionary) -> void:
 		perfect_wards += 1
 		_banner("PERFECT WARD  ·  +30 INK")
 		_play_sfx("parry", -6.0, 1.3)
+		_shake(0.035)
+		_pop_text(player.global_position + Vector3(0, 2.3, 0),
+			"+30 INK", Color(0.65, 1.0, 0.72), 1.05)
 		return
 	if state == "parry":
 		dmg *= 0.25
@@ -1588,12 +1632,19 @@ func _warden_nova(e: Dictionary) -> void:
 		perfect_wards += 1
 		_banner("PERFECT WARD  ·  +30 INK")
 		_play_sfx("parry", -6.0, 1.3)
+		_shake(0.035)
+		_pop_text(player.global_position + Vector3(0, 2.3, 0),
+			"+30 INK", Color(0.65, 1.0, 0.72), 1.05)
 		return
 	_hurt_player(8.0 if state == "parry" else 16.0, body.global_position)
 
 func _hurt_player(dmg: float, from_pos: Vector3) -> void:
 	hp -= dmg
 	hurt_flash_t = 0.35
+	_hitstop(0.30, 55)
+	_shake(0.085)
+	_pop_text(player.global_position + Vector3(0, 2.3, 0),
+		"-%d" % int(dmg), Color(1.0, 0.45, 0.38), 1.05)
 	var away := player.global_position - from_pos
 	away.y = 0.0
 	player.velocity += away.normalized() * 3.2
@@ -1626,6 +1677,7 @@ func _update_enemies(delta: float) -> void:
 			e["death_t"] = float(e["death_t"]) + delta
 			var dt: float = e["death_t"]
 			pivot.rotation.x = -minf(dt / 0.55, 1.0) * PI * 0.48
+			pivot.position.y = move_toward(pivot.position.y, 0.0, delta * 0.8)
 			if dt > 2.2:
 				body.position.y -= delta * 0.35
 			if dt > 4.0:
@@ -1645,12 +1697,15 @@ func _update_enemies(delta: float) -> void:
 		e["t"] = float(e["t"]) + delta
 		var vel := body.velocity
 		var want_anim := "idle"
+		var want_speed := 1.0
+		var want_pitch := 0.0
+		var want_lift := 0.0
 		var speed := ENEMY_SPEED * float(e["jitter"]) * float(e.get("speed_mult", 1.0))
 		if e.get("boss", false) and int(e["hp"]) <= 8:
 			speed *= 1.35  # enrage: the warden stops being patient
 		match e["state"]:
 			"approach":
-				pivot.rotation.x = lerpf(pivot.rotation.x, 0.06, delta * 6.0)
+				want_pitch = 0.06
 				if dist > ENEMY_STOP_DIST:
 					var wish := dir
 					for other in enemies:
@@ -1667,6 +1722,7 @@ func _update_enemies(delta: float) -> void:
 					if e["kind"] == "devil" and dist > 5.0 and dist < 10.0 \
 							and float(e["charge_cd"]) <= 0.0:
 						e["state"] = "charge_windup"
+						e["anim_dirty"] = true
 						e["t"] = 0.0
 						e["charges_left"] = 2 if e.get("phase2", false) else 1
 						e["bang"].visible = true
@@ -1675,6 +1731,7 @@ func _update_enemies(delta: float) -> void:
 							and dist > 2.6 and dist < 6.5 \
 							and float(e.get("nova_cd", 0.0)) <= 0.0:
 						e["state"] = "nova_windup"
+						e["anim_dirty"] = true
 						e["t"] = 0.0
 						e["bang"].visible = true
 						if e.get("nova_ring") != null:
@@ -1684,13 +1741,19 @@ func _update_enemies(delta: float) -> void:
 					vel.x = move_toward(vel.x, 0.0, 10.0 * delta)
 					vel.z = move_toward(vel.z, 0.0, 10.0 * delta)
 					e["state"] = "windup"
+					e["anim_dirty"] = true
 					e["t"] = 0.0
 					e["bang"].visible = true
 					_play_sfx("cast2", -16.0, 0.55)
 			"windup":
-				# anticipation: lean back, ring flares — the read
+				# anticipation: weapon/claw raises (attack clip), ring
+				# flares — the read. Pivot lean is small now; the arm
+				# does the talking.
 				var wt := 0.62 if e["kind"] == "skeleton" else 0.50
-				pivot.rotation.x = lerpf(pivot.rotation.x, -0.30, delta * 7.0)
+				want_anim = "attack"
+				want_speed = 0.45 / wt
+				want_pitch = -0.16
+				want_lift = 0.05
 				e["ring_mat"].albedo_color = Color(1.0, 0.25, 0.15) \
 					.lerp(Color(1.0, 0.75, 0.2), clampf(float(e["t"]) / wt, 0.0, 1.0))
 				vel.x = move_toward(vel.x, 0.0, 12.0 * delta)
@@ -1699,12 +1762,17 @@ func _update_enemies(delta: float) -> void:
 					e["state"] = "strike"
 					e["t"] = 0.0
 					e["bang"].visible = false
-					pivot.rotation.x = 0.42
+					want_pitch = 0.30
+					want_lift = 0.13
 					vel.x = dir.x * 3.4
 					vel.z = dir.z * 3.4
 					_enemy_strike(e)
 					_play_sfx("swing", -13.0, 0.8)
 			"strike":
+				want_anim = "attack"
+				want_speed = 2.0
+				want_pitch = 0.28
+				want_lift = 0.12
 				vel.x = move_toward(vel.x, 0.0, 9.0 * delta)
 				vel.z = move_toward(vel.z, 0.0, 9.0 * delta)
 				if float(e["t"]) > 0.34:
@@ -1712,7 +1780,10 @@ func _update_enemies(delta: float) -> void:
 					e["t"] = 0.0
 					e["ring_mat"].albedo_color = Color(0.85, 0.20, 0.14)
 			"recover", "stagger":
-				pivot.rotation.x = lerpf(pivot.rotation.x, 0.0, delta * 5.0)
+				var ea: AnimationPlayer = e["anim"]
+				want_anim = "attack" if e["state"] == "recover" and ea != null \
+					and ea.current_animation == "attack" and ea.is_playing() else "idle"
+				want_speed = 0.9
 				vel.x = move_toward(vel.x, 0.0, 10.0 * delta)
 				vel.z = move_toward(vel.z, 0.0, 10.0 * delta)
 				var rt := 0.85 if e["state"] == "recover" else 1.35
@@ -1720,7 +1791,10 @@ func _update_enemies(delta: float) -> void:
 					e["state"] = "approach"
 					e["t"] = 0.0
 			"charge_windup":
-				pivot.rotation.x = lerpf(pivot.rotation.x, -0.38, delta * 7.0)
+				want_anim = "attack"
+				want_speed = 0.45 / 0.70
+				want_pitch = -0.24
+				want_lift = 0.12
 				vel.x = move_toward(vel.x, 0.0, 12.0 * delta)
 				vel.z = move_toward(vel.z, 0.0, 12.0 * delta)
 				if float(e["t"]) > 0.70:
@@ -1730,7 +1804,10 @@ func _update_enemies(delta: float) -> void:
 					e["charge_dir"] = dir
 			"nova_windup":
 				# ink gathers: ring fades in at full radius, he rears up
-				pivot.rotation.x = lerpf(pivot.rotation.x, -0.45, delta * 6.0)
+				want_anim = "attack"
+				want_speed = 0.45 / 0.85
+				want_pitch = -0.30
+				want_lift = 0.14
 				vel.x = move_toward(vel.x, 0.0, 12.0 * delta)
 				vel.z = move_toward(vel.z, 0.0, 12.0 * delta)
 				if e.get("nova_ring") != null:
@@ -1749,7 +1826,11 @@ func _update_enemies(delta: float) -> void:
 				vel.x = cd.x * 6.4
 				vel.z = cd.z * 6.4
 				want_anim = "run"
-				pivot.rotation.x = 0.30
+				# crawling charge, but lifted clear: pitching the
+				# pivot around the feet used to drive his head/claws
+				# through the ground (Johnathan 2026-12-16)
+				want_pitch = 0.16
+				want_lift = 0.26
 				e["trail_t"] = float(e.get("trail_t", 0.0)) - delta
 				if float(e["trail_t"]) <= 0.0:
 					e["trail_t"] = 0.09
@@ -1781,6 +1862,7 @@ func _update_enemies(delta: float) -> void:
 						# phase 2: the second charge comes on a shorter
 						# tell, aimed fresh -- dash sideways, not back
 						e["state"] = "charge_windup"
+						e["anim_dirty"] = true
 						e["t"] = 0.30
 						e["bang"].visible = true
 						_play_sfx("cast2", -14.0, 0.5)
@@ -1797,6 +1879,10 @@ func _update_enemies(delta: float) -> void:
 			e["hit_t"] = float(e["hit_t"]) - delta
 			vel.x = move_toward(vel.x, 0.0, 7.0 * delta)
 			vel.z = move_toward(vel.z, 0.0, 7.0 * delta)
+		pivot.rotation.x = lerpf(pivot.rotation.x, want_pitch,
+			1.0 - exp(-7.0 * delta))
+		pivot.position.y = lerpf(pivot.position.y, want_lift,
+			1.0 - exp(-7.0 * delta))
 		vel.y = -0.5 if body.is_on_floor() else vel.y - GRAVITY * delta
 		body.velocity = vel
 		body.move_and_slide()
@@ -1807,9 +1893,16 @@ func _update_enemies(delta: float) -> void:
 				1.0 - exp(-6.0 * delta))
 		var eanim: AnimationPlayer = e["anim"]
 		if eanim != null and eanim.has_animation(want_anim):
-			if eanim.current_animation != want_anim:
+			var restart: bool = want_anim == "attack" and e.get("anim_dirty", false)
+			if eanim.current_animation != want_anim or restart \
+					or (want_anim == "attack" and not eanim.is_playing()
+						and e["state"] in ["windup", "charge_windup", "nova_windup"]):
 				eanim.play(want_anim)
-			eanim.speed_scale = 0.95 * float(e["jitter"]) if want_anim == "walk" else 1.0
+				if restart:
+					eanim.seek(0.0, true)
+				e["anim_dirty"] = false
+			eanim.speed_scale = (0.95 * float(e["jitter"])
+				if want_anim == "walk" else want_speed)
 
 # ---------------------------------------------------------------- camera
 func _build_camera() -> void:
@@ -1833,6 +1926,16 @@ func _update_camera(delta: float) -> void:
 	cam_rig.global_position = cam_rig.global_position.lerp(target, k)
 	cam_rig.rotation = Vector3(cam_pitch, cam_yaw, 0)
 	cam_arm.spring_length = lerpf(cam_arm.spring_length, cam_dist, k)
+	if camera != null:
+		if shake_amp > 0.001:
+			shake_amp *= exp(-9.0 * delta) if delta < 1.0 else 0.0
+			var st := Time.get_ticks_msec() * 0.001
+			camera.h_offset = shake_amp * sin(st * 47.0)
+			camera.v_offset = shake_amp * 0.7 * sin(st * 39.0 + 1.7)
+		else:
+			shake_amp = 0.0
+			camera.h_offset = 0.0
+			camera.v_offset = 0.0
 
 # ---------------------------------------------------------------- HUD
 func _panel_style(color: Color, radius: int) -> StyleBoxFlat:
@@ -1871,7 +1974,7 @@ func _build_hud() -> void:
 	layer.add_child(hud_state)
 
 	hud_dummy = Label.new()
-	hud_dummy.text = "PAGES  ○ ○ ○ ○ ○ ○ ○ ○ ○"
+	hud_dummy.text = "PAGES  - - - - - - - - -"
 	hud_dummy.position = Vector2(18, 114)
 	hud_dummy.add_theme_font_size_override("font_size", 18)
 	hud_dummy.add_theme_color_override("font_color", Color(1.0, 0.82, 0.52))
@@ -1892,6 +1995,18 @@ func _build_hud() -> void:
 	hud_objective.add_theme_constant_override("shadow_offset_x", 2)
 	hud_objective.add_theme_constant_override("shadow_offset_y", 2)
 	layer.add_child(hud_objective)
+	hud_hint = Label.new()
+	hud_hint.text = ""
+	hud_hint.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	hud_hint.position = Vector2(-400, 50)
+	hud_hint.size = Vector2(800, 30)
+	hud_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hud_hint.add_theme_font_size_override("font_size", 19)
+	hud_hint.add_theme_color_override("font_color", Color(1.0, 0.93, 0.78))
+	hud_hint.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.85))
+	hud_hint.add_theme_constant_override("shadow_offset_x", 2)
+	hud_hint.add_theme_constant_override("shadow_offset_y", 2)
+	layer.add_child(hud_hint)
 	hud_banner = Label.new()
 	hud_banner.text = ""
 	hud_banner.set_anchors_preset(Control.PRESET_CENTER)
@@ -1952,7 +2067,7 @@ func _build_hud() -> void:
 	layer.add_child(hud_dir)
 
 	var hint := Label.new()
-	hint.text = "LMB tap = Bolt · hold = Bloom · RMB drag = camera · Space = Jump · Ctrl = Dash · K = Ward · P = Pause · M = Mute"
+	hint.text = "Mouse = look · LMB tap = Bolt · hold = Bloom · Space = Jump · Ctrl = Dash · K = Ward · Esc/P = Pause · M = Mute"
 	hint.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
 	hint.position = Vector2(-430, -40)
 	hint.size = Vector2(860, 30)
@@ -2106,7 +2221,30 @@ func _button_release(finger: int) -> bool:
 		handled = true
 	return handled
 
+func _overlay_up() -> bool:
+	# Title / pause / ending screens own the pointer and keys.
+	return not game_started or paused_game or game_over
+
 func _input(event: InputEvent) -> void:
+	# Overlay screens first (Johnathan 2026-12-16: BEGIN THE READING
+	# would not click). _input runs BEFORE the GUI, and the mouse-ATK
+	# branch below marked every LMB handled, so the title button never
+	# saw the press; no key was bound either. While an overlay is up,
+	# combat input stands down entirely and clicks/touches fall
+	# through to the overlay Buttons; Enter/Space/gamepad A begins.
+	if _overlay_up():
+		if event is InputEventKey:
+			var k := event as InputEventKey
+			if k.pressed and not k.echo and (k.keycode == KEY_ENTER \
+					or k.keycode == KEY_KP_ENTER or k.keycode == KEY_SPACE):
+				_overlay_confirm()
+				get_viewport().set_input_as_handled()
+		elif event is InputEventJoypadButton:
+			var j := event as InputEventJoypadButton
+			if j.pressed and j.button_index == JOY_BUTTON_A:
+				_overlay_confirm()
+				get_viewport().set_input_as_handled()
+		return
 	# Buttons first, by press origin + finger id. Everything else falls
 	# through to _unhandled_input (stick / camera). Touch has no mouse
 	# twin (emulate_mouse_from_touch=false in project.godot), so the
@@ -2131,6 +2269,8 @@ func _input(event: InputEvent) -> void:
 					# (emulate_mouse_from_touch=false), so the
 					# movement stick still cannot attack.
 					atk_touch_id = -1
+					if game_started and not paused_game and not game_over:
+						_set_mouse_capture(true)
 					_face_camera()
 					_attack_down()
 					get_viewport().set_input_as_handled()
@@ -2176,7 +2316,9 @@ func _unhandled_input(event: InputEvent) -> void:
 			_orbit(rel)
 	elif event is InputEventMouseMotion:
 		var e := event as InputEventMouseMotion
-		if Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) \
+		# captured pointer: plain mouse movement turns the camera.
+		# RMB/MMB drag still works as a fallback if capture is refused.
+		if _mouse_look_active() or Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) \
 				or Input.is_mouse_button_pressed(MOUSE_BUTTON_MIDDLE):
 			_orbit(e.relative)
 	elif event is InputEventMouseButton:
@@ -2189,6 +2331,17 @@ func _unhandled_input(event: InputEvent) -> void:
 			cam_dist = clampf(cam_dist - 0.4, 2.6, 7.0)
 		elif e.pressed and e.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			cam_dist = clampf(cam_dist + 0.4, 2.6, 7.0)
+
+func _mouse_look_active() -> bool:
+	return Input.mouse_mode == Input.MOUSE_MODE_CAPTURED or test_mouse_captured
+
+func _set_mouse_capture(on: bool) -> void:
+	mouse_capture_wanted = on
+	if on:
+		mouse_capture_seen = false
+	if test_mode or OS.has_feature("mobile"):
+		return
+	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED if on else Input.MOUSE_MODE_VISIBLE
 
 func _orbit(rel: Vector2) -> void:
 	cam_yaw -= rel.x * 0.0052
@@ -2335,6 +2488,72 @@ func _cast_bloom() -> void:
 	if hit_any:
 		_banner("BLOOM BURST")
 		_play_sfx("magic_hit", -6.0, 0.8)
+		_hitstop(0.16, 65)
+		_shake(0.05)
+
+# ---------------------------------------------------------------- feel
+func _hitstop(scale: float, ms: int) -> void:
+	# Brief freeze-frame on payoff beats. Stronger/longer wins; the
+	# _process arbiter applies it unless ward slow-mo owns the clock.
+	var now := Time.get_ticks_msec()
+	var until := now + ms
+	if hitstop_until <= now:
+		hitstop_scale = scale
+		hitstop_until = until
+	else:
+		hitstop_until = maxi(hitstop_until, until)
+		hitstop_scale = minf(hitstop_scale, scale)
+	Engine.time_scale = 0.32 if slowmo_until > Time.get_ticks_msec() \
+		else hitstop_scale
+
+func _shake(amp: float) -> void:
+	shake_amp = maxf(shake_amp, amp)
+
+func _pop_text(pos: Vector3, text: String, color: Color,
+		scale_mul: float = 1.0) -> void:
+	# Floating payoff read at the event, pooled Label3Ds, no depth test
+	var slot: Dictionary = {}
+	for p in popups:
+		if float(p["t"]) >= float(p["life"]):
+			slot = p
+			break
+	if slot.is_empty():
+		if popups.size() >= 16:
+			slot = popups[0]
+		else:
+			var lab := Label3D.new()
+			lab.font_size = 72
+			lab.pixel_size = 0.0042
+			lab.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+			lab.no_depth_test = true
+			lab.outline_size = 12
+			lab.outline_modulate = Color(0.02, 0.08, 0.04, 0.9)
+			add_child(lab)
+			slot = {"node": lab, "t": 99.0, "life": 0.85}
+			popups.append(slot)
+	var node: Label3D = slot["node"]
+	node.text = text
+	node.modulate = Color(color.r, color.g, color.b, 1.0)
+	node.global_position = pos
+	node.scale = Vector3.ONE * scale_mul * 1.3
+	node.visible = true
+	slot["t"] = 0.0
+	slot["life"] = 0.85
+	slot["scale_mul"] = scale_mul
+
+func _update_popups(delta: float) -> void:
+	for p in popups:
+		if float(p["t"]) >= float(p["life"]):
+			continue
+		p["t"] = float(p["t"]) + delta
+		var node: Label3D = p["node"]
+		var f := clampf(float(p["t"]) / float(p["life"]), 0.0, 1.0)
+		node.global_position.y += 1.15 * delta
+		var pop := lerpf(1.3, 1.0, clampf(float(p["t"]) / 0.12, 0.0, 1.0))
+		node.scale = Vector3.ONE * float(p.get("scale_mul", 1.0)) * pop
+		node.modulate.a = 1.0 if f < 0.55 else 1.0 - (f - 0.55) / 0.45
+		if f >= 1.0:
+			node.visible = false
 
 func _end_attack() -> void:
 	attack_seg = 0
@@ -2427,9 +2646,22 @@ func _process(delta: float) -> void:
 			pg["t"] = float(pg["t"]) + delta
 			pg["node"].position.y = pg["base_y"] + 0.12 * sin(float(pg["t"]) * 2.2)
 			pg["node"].rotation.y += delta * 1.6
-	if slowmo_until > 0 and Time.get_ticks_msec() > slowmo_until:
+			if pg.get("beacon_mat") != null:
+				pg["beacon_mat"].albedo_color.a = \
+					0.20 + 0.07 * sin(float(pg["t"]) * 2.6)
+	# one owner for time_scale: ward slow-mo > hitstop > normal.
+	# Real-time deadlines, so expiry restores 1.0 reliably.
+	var now_ms := Time.get_ticks_msec()
+	if slowmo_until > now_ms:
+		Engine.time_scale = 0.32
+	elif hitstop_until > now_ms:
+		Engine.time_scale = hitstop_scale
+	elif Engine.time_scale != 1.0:
 		slowmo_until = 0
+		hitstop_until = 0
+		hitstop_scale = 1.0
 		Engine.time_scale = 1.0
+	_update_popups(delta)
 	if banner_t > 0.0:
 		banner_t -= delta
 		if banner_t <= 0.0 and hud_banner != null:
@@ -2516,6 +2748,12 @@ func _update_cloak(delta: float) -> void:
 
 # ---------------------------------------------------------------- movement
 func _physics_process(delta: float) -> void:
+	if mouse_capture_wanted and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+		mouse_capture_seen = true
+	if not test_mode and mouse_capture_wanted and mouse_capture_seen \
+			and Input.mouse_mode != Input.MOUSE_MODE_CAPTURED \
+			and game_started and not paused_game and not game_over:
+		_toggle_pause()
 	if not test_mode and game_started and not game_over:
 		if Input.is_physical_key_pressed(KEY_P) or Input.is_physical_key_pressed(KEY_ESCAPE):
 			if not prev_pause_key:
@@ -2769,19 +3007,36 @@ func _update_hud() -> void:
 		hud_ink.value = ink
 	var pips := ""
 	for i in 9:
-		pips += ("● " if i < pages_got else "○ ")
+		pips += ("# " if i < pages_got else "- ")
 	hud_dummy.text = "PAGES  " + pips
 	if hud_objective != null:
 		var verse_names := ["", "VERSE I · DUSK", "VERSE II · NIGHT", "VERSE III · STORM-DAWN"]
 		if phase == 0:
-			hud_objective.text = "%s — recover the torn pages (%d/%d)" % \
-				[verse_names[verse], verse_pages, VERSE_PAGES[verse].size()]
+			var nearest := -1.0
+			for pg in pages:
+				if not pg["taken"] and player != null:
+					var pp: Vector3 = pg["pos"]
+					var dd := Vector2(player.global_position.x - pp.x,
+						player.global_position.z - pp.z).length()
+					if nearest < 0.0 or dd < nearest:
+						nearest = dd
+			hud_objective.text = "%s — recover the torn pages (%d/%d)%s" % \
+				[verse_names[verse], verse_pages, VERSE_PAGES[verse].size(),
+				"  ·  nearest %dm" % int(round(nearest)) if nearest >= 0.0 else ""]
 		elif phase == 1:
 			hud_objective.text = "Return the pages to Guanyin's shrine"
 		elif phase == 2:
 			hud_objective.text = "Face the Warden — take back the ninth page"
 		else:
-			hud_objective.text = "✦ The tome is whole ✦"
+			hud_objective.text = "* The tome is whole *"
+	if hud_hint != null:
+		# first-30-seconds guidance: one line, gone after the first page
+		if game_started and not game_over and verse == 1 and pages_got == 0:
+			hud_hint.text = "Tap ATK / click: cast a Verdant Bolt at a guard. Hold: Bloom Burst." \
+				if spells_cast == 0 else \
+				"Follow the green light to a torn page. Hold ATK to Bloom marked guards."
+		else:
+			hud_hint.text = ""
 
 func _set_state(new_state: String, speed: float) -> void:
 	if anim == null:
@@ -2893,7 +3148,7 @@ func _spawn_pages(v: int) -> void:
 		pl.omni_range = 4.5
 		page.add_child(pl)
 		var lab := Label3D.new()
-		lab.text = "✦ TORN PAGE ✦"
+		lab.text = "* TORN PAGE *"
 		lab.font_size = 64
 		lab.pixel_size = 0.0035
 		lab.modulate = Color(0.65, 1.0, 0.72)
@@ -2902,8 +3157,27 @@ func _spawn_pages(v: int) -> void:
 		lab.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 		lab.position.y = 1.05
 		page.add_child(lab)
+		# beacon pillar: the page reads across the whole garden, so
+		# the first objective is visible within seconds of BEGIN
+		var beacon := MeshInstance3D.new()
+		var bcyl := CylinderMesh.new()
+		bcyl.top_radius = 0.24
+		bcyl.bottom_radius = 0.44
+		bcyl.height = 15.0
+		bcyl.radial_segments = 10
+		var bmat := StandardMaterial3D.new()
+		bmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		bmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		bmat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+		bmat.albedo_color = Color(0.35, 1.0, 0.52, 0.24)
+		bcyl.material = bmat
+		beacon.mesh = bcyl
+		beacon.position.y = 5.6
+		beacon.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		page.add_child(beacon)
 		pages.append({"node": page, "pos": spot, "taken": false,
-			"t": randf() * TAU, "base_y": spot.y + 1.35})
+			"t": randf() * TAU, "base_y": spot.y + 1.35,
+			"beacon": beacon, "beacon_mat": bmat})
 
 func _update_game(delta: float) -> void:
 	if player == null or not game_started or game_over or paused_game:
@@ -2923,7 +3197,9 @@ func _update_game(delta: float) -> void:
 				pages_got += 1
 				verse_pages += 1
 				ink = minf(ink_max, ink + 25.0)
-				_play_sfx("cast3", -6.0, 1.1)
+				_play_sfx("page", -6.0, 1.0)
+				_pop_text(player.global_position + Vector3(0, 2.3, 0),
+					"+25 INK", Color(0.65, 1.0, 0.72), 1.1)
 				_show_lore(PAGE_LORE[pages_got - 1])
 				_banner("PAGE RECOVERED  %d / 9" % pages_got)
 				if pages_got == 3:
@@ -2985,12 +3261,13 @@ func _start_game(from_verse: int) -> void:
 	_apply_verse_env(verse)
 	_spawn_pages(verse)
 	_spawn_verse_guards(verse)
-	_banner("✦ THE NINTH PAGE ✦" if verse == 1 else "VERSE %s" % ["", "I", "II", "III"][verse])
+	_banner("* THE NINTH PAGE *" if verse == 1 else "VERSE %s" % ["", "I", "II", "III"][verse])
 	_show_lore("You are the Reader. Recover the nine torn pages." if verse == 1
 		else "The garden darkens. The verses continue.")
 	_save_game()
 	if music_player != null and not muted:
 		music_player.play()
+	_set_mouse_capture(true)
 
 func _start_verse(v: int) -> void:
 	# Pages returned: the shrine drinks them, the garden turns.
@@ -3043,10 +3320,11 @@ func _apply_verse_env(v: int) -> void:
 			sun_light.light_color = Color(0.85, 0.95, 0.80)
 
 func _on_warden_falls() -> void:
+	_set_mouse_capture(false)
 	phase = 3
 	pages_got = 9
 	game_over = true
-	_banner("✦ THE NINTH PAGE IS YOURS ✦")
+	_banner("* THE NINTH PAGE IS YOURS *")
 	_show_lore(PAGE_LORE[8])
 	_play_sfx("cast3", -5.0, 0.9)
 	# clear the save: the story is finished, next run is a new reading
@@ -3116,10 +3394,31 @@ func _overlay_button(parent: Control, text: String) -> Button:
 	parent.add_child(holder)
 	return btn
 
+func _overlay_confirm() -> void:
+	# Enter/Space/gamepad A on an overlay screen: title begins (or
+	# continues a saved reading), pause resumes, ending reads again.
+	prev_jump_key = true  # the confirming Space/A must not hop on start
+	prev_atk_key = true
+	if not game_started:
+		if title_continue_verse > 1:
+			var save := _load_save()
+			deaths = int(save.get("deaths", 0))
+			perfect_wards = int(save.get("perfect_wards", 0))
+			_start_game(title_continue_verse)
+		else:
+			deaths = 0
+			perfect_wards = 0
+			play_time = 0.0
+			_start_game(1)
+	elif paused_game:
+		_toggle_pause()
+	elif game_over:
+		get_tree().reload_current_scene()
+
 func _build_title() -> void:
 	var vbox := _overlay_panel()
 	title_overlay = vbox.get_parent().get_parent() as Control
-	_overlay_label(vbox, "✦ THE NINTH PAGE ✦", 54, Color(0.65, 1.0, 0.72))
+	_overlay_label(vbox, "* THE NINTH PAGE *", 54, Color(0.65, 1.0, 0.72))
 	_overlay_label(vbox,
 		"You are the Reader, last keeper of Guanyin's shrine-garden.\n"
 		+ "The tome's nine verses hold the garden between worlds —\n"
@@ -3129,29 +3428,37 @@ func _build_title() -> void:
 	_overlay_label(vbox,
 		"Tap ATK / LMB: Verdant Bolt (marks) · Hold: Bloom Burst (detonates)\n"
 		+ "WARD inside a telegraph (!): perfect ward feeds Ink\n"
-		+ "Dash slips strikes · WASD/stick move · Shift/full-push run · Space jump",
+		+ "Dash slips strikes · WASD/stick move · Shift/full-push run · Space jump\n"
+		+ "Mouse turns the camera (click captures it) · Esc pauses\n"
+		+ "Click BEGIN, or press Enter",
 		18, Color(0.80, 0.92, 0.85))
-	var begin := _overlay_button(vbox, "▶  BEGIN THE READING")
+	var begin := _overlay_button(vbox, "BEGIN THE READING")
 	begin.pressed.connect(func() -> void:
+		if game_started:
+			return
 		deaths = 0
 		perfect_wards = 0
 		play_time = 0.0
 		_start_game(1))
 	var save := _load_save()
 	if not save.is_empty() and int(save["verse"]) > 1:
+		title_continue_verse = int(save["verse"])
 		var cont := _overlay_button(vbox,
-			"↻  CONTINUE — VERSE %s" % ["", "I", "II", "III"][int(save["verse"])])
+			"CONTINUE — VERSE %s" % ["", "I", "II", "III"][int(save["verse"])])
 		cont.pressed.connect(func() -> void:
+			if game_started:
+				return
 			deaths = int(save["deaths"])
 			perfect_wards = int(save["perfect_wards"])
 			_start_game(int(save["verse"])))
+	begin.grab_focus.call_deferred()
 
 func _build_end() -> void:
 	var vbox := _overlay_panel()
 	end_overlay = vbox.get_parent().get_parent() as Control
 	var mins := int(play_time) / 60
 	var secs := int(play_time) % 60
-	_overlay_label(vbox, "✦ THE TOME IS WHOLE ✦", 48, Color(0.65, 1.0, 0.72))
+	_overlay_label(vbox, "* THE TOME IS WHOLE *", 48, Color(0.65, 1.0, 0.72))
 	_overlay_label(vbox,
 		"Nine verses restored. The Warden unwritten.\n"
 		+ "Guanyin's garden breathes between worlds again —\n"
@@ -3165,23 +3472,24 @@ func _build_end() -> void:
 		+ "for Johnathan. Models: Hero, skeleton, devil, Guanyin (uploaded).\n"
 		+ "Every sound synthesised. Thank you for reading.",
 		17, Color(0.80, 0.92, 0.85))
-	var again := _overlay_button(vbox, "↻  READ IT AGAIN")
+	var again := _overlay_button(vbox, "READ IT AGAIN")
 	again.pressed.connect(func() -> void:
 		get_tree().reload_current_scene())
 
 func _toggle_pause() -> void:
 	paused_game = not paused_game
+	_set_mouse_capture(not paused_game)
 	if paused_game:
 		var vbox := _overlay_panel()
 		pause_overlay = vbox.get_parent().get_parent() as Control
-		_overlay_label(vbox, "❚❚ PAUSED", 40, Color(0.65, 1.0, 0.72))
+		_overlay_label(vbox, "|| PAUSED", 40, Color(0.65, 1.0, 0.72))
 		_overlay_label(vbox,
 			"Verse %s · Pages %d/9 · Perfect wards %d" % [
 				["", "I", "II", "III"][verse], pages_got, perfect_wards],
 			20, Color(1.0, 0.95, 0.85))
-		var resume := _overlay_button(vbox, "▶  RESUME")
+		var resume := _overlay_button(vbox, "RESUME")
 		resume.pressed.connect(_toggle_pause)
-		var restart := _overlay_button(vbox, "↻  RESTART VERSE")
+		var restart := _overlay_button(vbox, "RESTART VERSE")
 		restart.pressed.connect(func() -> void:
 			paused_game = false
 			if pause_overlay != null:
@@ -3192,7 +3500,7 @@ func _toggle_pause() -> void:
 			enemies.clear()
 			boss = {}
 			_start_game(verse))
-		var mute := _overlay_button(vbox, "♪  SOUND ON/OFF")
+		var mute := _overlay_button(vbox, "SOUND ON/OFF")
 		mute.pressed.connect(_toggle_mute)
 	elif pause_overlay != null:
 		pause_overlay.visible = false
@@ -3232,6 +3540,73 @@ func _build_music() -> void:
 	add_child(music_player)
 
 
+func _find_button(root_node: Node, text: String) -> Button:
+	if root_node is Button and (root_node as Button).text == text:
+		return root_node as Button
+	for c in root_node.get_children():
+		var found := _find_button(c, text)
+		if found != null:
+			return found
+	return null
+
+func _click_at(canvas_pos: Vector2) -> void:
+	# Real input path: _input -> GUI -> _unhandled_input.
+	# parse_input_event takes screen coords; headless stretch scale
+	# is 0.05, so convert canvas -> screen or the click lands 20x off.
+	var pos := get_viewport().get_screen_transform() * canvas_pos
+	var motion := InputEventMouseMotion.new()
+	motion.position = pos
+	Input.parse_input_event(motion)
+	var press := InputEventMouseButton.new()
+	press.button_index = MOUSE_BUTTON_LEFT
+	press.pressed = true
+	press.position = pos
+	Input.parse_input_event(press)
+	var release := InputEventMouseButton.new()
+	release.button_index = MOUSE_BUTTON_LEFT
+	release.pressed = false
+	release.position = pos
+	Input.parse_input_event(release)
+
+func _title_test() -> void:
+	# Regression (2026-12-16): BEGIN THE READING would not click --
+	# mouse-ATK in _input swallowed the press before the GUI.
+	for f in 10:
+		await get_tree().process_frame
+	var begin := _find_button(title_overlay, "BEGIN THE READING")
+	var ok := begin != null and not game_started
+	if ok:
+		_click_at(begin.get_global_rect().get_center())
+		for f in 10:
+			await get_tree().process_frame
+		ok = game_started and not title_overlay.visible
+	print("TITLE_CLICK started=", game_started, " ", "OK" if ok else "FAIL")
+	# Pause overlay buttons must click too.
+	_toggle_pause()
+	for f in 10:
+		await get_tree().process_frame
+	var resume := _find_button(pause_overlay, "RESUME")
+	var ok2 := resume != null and paused_game
+	if ok2:
+		_click_at(resume.get_global_rect().get_center())
+		for f in 10:
+			await get_tree().process_frame
+		ok2 = not paused_game
+	print("PAUSE_CLICK resumed=", not paused_game, " ", "OK" if ok2 else "FAIL")
+	# Enter on a fresh title begins as well.
+	game_started = false
+	title_overlay.visible = true
+	var key := InputEventKey.new()
+	key.keycode = KEY_ENTER
+	key.pressed = true
+	Input.parse_input_event(key)
+	for f in 10:
+		await get_tree().process_frame
+	var ok3 := game_started
+	print("TITLE_ENTER started=", game_started, " ", "OK" if ok3 else "FAIL")
+	print("TITLE_TEST ", "PASS" if ok and ok2 and ok3 else "FAIL")
+	get_tree().quit(0 if ok and ok2 and ok3 else 1)
+
 func _title_shot() -> void:
 	for f in 40:
 		await get_tree().process_frame
@@ -3262,6 +3637,21 @@ func _ninth_shot() -> void:
 	for f in 30:
 		await get_tree().physics_frame
 	await _shot("ninth_guard")
+	# v2.1.0 feel plate: spawn view toward the nearest page --
+	# beacon pillar, hint line, floating popups from player camera
+	player.global_position = Vector3(0, 0.05, 6.0)
+	player.velocity = Vector3.ZERO
+	player.rotation.y = atan2(-0.8, 0.6)
+	cam_yaw = atan2(0.8, -0.6)
+	cam_pitch = -0.26
+	_update_camera(1.0)
+	_pop_text(player.global_position + Vector3(-2.2, 2.3, 1.6),
+		"-3", Color(0.55, 1.0, 0.62), 1.15)
+	_pop_text(player.global_position + Vector3(-2.2, 2.85, 1.6),
+		"MARKED", Color(0.45, 1.0, 0.58), 0.95)
+	for f in 6:
+		await get_tree().physics_frame
+	await _shot("ninth_feel")
 	get_tree().quit(0)
 
 # ---------------------------------------------------------------- scripted test
@@ -3459,6 +3849,42 @@ func _run_test() -> void:
 		" ", "OK" if bloom_ok else "FAIL")
 	if not bloom_ok:
 		fails += 1
+	# --- v2.1.0 feel: hitstop dips and restores, shake decays,
+	# popups live, page beacons + first-payoff hint exist
+	Engine.time_scale = 1.0
+	slowmo_until = 0
+	hitstop_until = 0
+	hitstop_scale = 1.0
+	_hitstop(0.14, 140)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var dip_ok: bool = Engine.time_scale < 0.2
+	await get_tree().create_timer(0.35, true, false, true).timeout
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var restore_ok: bool = Engine.time_scale == 1.0
+	_shake(0.06)
+	var shake_ok: bool = shake_amp > 0.05
+	_update_camera(0.5)
+	shake_ok = shake_ok and shake_amp < 0.01
+	_update_camera(1.0)
+	_pop_text(player.global_position + Vector3(0, 2.3, 0),
+		"FEEL", Color(0.65, 1.0, 0.72), 1.0)
+	var pop_ok := false
+	for p in popups:
+		if p["node"].visible and p["node"].text == "FEEL":
+			pop_ok = true
+	var beacon_ok: bool = pages.size() == 3 \
+		and pages[0].get("beacon") != null and pages[0]["beacon"].visible
+	_update_hud()
+	var hint_ok: bool = hud_hint != null
+	var feel_ok: bool = dip_ok and restore_ok and shake_ok and pop_ok \
+		and beacon_ok and hint_ok
+	print("FEEL hitstop_dip=", dip_ok, " restored=", restore_ok,
+		" shake=", shake_ok, " popup=", pop_ok, " beacon=", beacon_ok,
+		" hint=", hint_ok, " ", "OK" if feel_ok else "FAIL")
+	if not feel_ok:
+		fails += 1
 	# --- ward: perfect parry inside the telegraph
 	var guard2: Dictionary = enemies[1]
 	guard2["body"].global_position = player.global_position + Vector3(0, 0, -1.9)
@@ -3491,6 +3917,7 @@ func _run_test() -> void:
 	enemies_active = true
 	var walk_seen := false
 	var windup_seen := false
+	var grip_seen := false
 	for f in 60 * 16:
 		await get_tree().physics_frame
 		if f == 200:
@@ -3501,15 +3928,38 @@ func _run_test() -> void:
 				walk_seen = true
 			if e["alive"] and e["state"] == "windup":
 				windup_seen = true
+				if e["anim"] != null and e["anim"].has_animation("attack") \
+						and e["anim"].current_animation == "attack":
+					grip_seen = true
 		if windup_seen and f > 300:
 			break
 	await _shot("ninth_telegraph")
+	print("GRIP_ATTACK windup_anim=attack ", "OK" if grip_seen else "FAIL")
+	if not grip_seen:
+		fails += 1
 	var enemy_ok: bool = walk_seen and windup_seen
 	print("ENEMIES walk=", walk_seen, " windup=", windup_seen, " ",
 		"OK" if enemy_ok else "FAIL")
 	if not enemy_ok:
 		fails += 1
 	enemies_active = false
+	# --- mouse look: captured pointer turns camera, no click-drag
+	cam_yaw = 0.0
+	cam_pitch = -0.32
+	test_mouse_captured = true
+	var mm := InputEventMouseMotion.new()
+	mm.relative = Vector2(140, 30)
+	_unhandled_input(mm)
+	var look_ok: bool = absf(cam_yaw) > 0.5 and cam_pitch < -0.40
+	test_mouse_captured = false
+	var yaw_before := cam_yaw
+	_unhandled_input(mm)
+	look_ok = look_ok and absf(cam_yaw - yaw_before) < 0.001
+	print("MOUSE_LOOK yaw=", snappedf(cam_yaw, 0.01),
+		" pitch=", snappedf(cam_pitch, 0.01), " ",
+		"OK" if look_ok else "FAIL")
+	if not look_ok:
+		fails += 1
 	# --- mouse ATK: LMB anywhere casts (tap = bolt)
 	player.global_position = Vector3(0, 0.05, 2.8)
 	player.velocity = Vector3.ZERO
@@ -3644,6 +4094,29 @@ func _run_test() -> void:
 		if not nova_ok:
 			fails += 1
 		Engine.time_scale = 1.0
+		# boss charge: crawling, but lifted clear of the ground
+		enemies_active = true
+		boss["state"] = "charging"
+		boss["t"] = 0.0
+		boss["charges_left"] = 1
+		boss["charge_dir"] = Vector3(0, 0, 1)
+		boss["body"].global_position = Vector3(-8, 0.05, -8)
+		player.global_position = Vector3(-3.6, 0.05, -3.4)
+		player.rotation.y = PI
+		cam_yaw = 0.55
+		cam_pitch = -0.30
+		_update_camera(1.0)
+		for f in 36:
+			await get_tree().physics_frame
+		var bpivot: Node3D = boss["pivot"]
+		var charge_ok: bool = bpivot.position.y > 0.16 \
+			and bpivot.rotation.x < 0.24 and bpivot.rotation.x > 0.05
+		print("BOSS_CHARGE lift=", snappedf(bpivot.position.y, 0.01),
+			" pitch=", snappedf(bpivot.rotation.x, 0.01), " ",
+			"OK" if charge_ok else "FAIL")
+		if not charge_ok:
+			fails += 1
+		await _shot("ninth_charge")
 		enemies_active = false
 		_damage_enemy(boss, 99, Vector3(0, 0, 1), 1.0, false)
 	var win_ok: bool = phase == 3 and pages_got == 9 and game_over \

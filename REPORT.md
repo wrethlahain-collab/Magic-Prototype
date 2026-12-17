@@ -677,3 +677,114 @@ apksigner PASS v2+v3. v20 excluded from export (superseded).
 Flags: longer stride bought with ~3.6 cm lower pelvis (crouchier
 read is Johnathan's call); run knee margin thin (160deg peak);
 speeds/accel first-touch proposals for his playtest.
+
+## Loader fix — stale-index chunk mismatch (2026-12-16 19:35)
+Johnathan screenshot: "index.pck.5.b64 got 827672 of 808364 bytes".
+Not a compile error: his browser held the cached magic5 loader
+(expected chunk5 808364) while no-store chunk fetches pulled the
+live magic6 chunk (827672); Pages caches index.html ~600s.
+v2.0.1/magic7 then pushed over it. Fix: loader self-heals — on
+final chunk size mismatch it reloads once cache-busted
+(sessionStorage-guarded), stamp 20261216magic8, index-only push
+e622c8eb, chunks unchanged (reassembly byte-identical to export
+PCK 8,121,280 B). Greenlight link carries ?fresh= to bypass his
+cached loader. Lesson: push chunks first, index last (already
+done) AND expect stale-index pairing for ~10 min after any push;
+the self-heal covers it from magic8 on. Crews regenerating the
+loader must keep the self-heal block.
+
+## v2.0.2 — grips, boss charge lift, mouse-look (2026-12-16 19:18 feedback)
+Johnathan: skeletons hold weapons like hands aren't rigged, attacks
+awkward; boss charges crawling but clips through ground; snag the
+mouse so camera turns without click-drag.
+Diagnosis (measured): sword skinned diffusely/dominantly to finger
+bones (RightHandRing2 ~230 verts), shield to LeftHandIndex1; enemy
+idle/walk/run were hero clips (tome arm), so shield rode like a
+tray; no enemy attack clip existed (pivot lean only). Charge
+pitched pivot 0.30 around the feet with no lift, driving head/claws
+underground. Camera orbit was RMB/MMB-drag only.
+- tools/build_enemy_grip.py rebuilds both enemy GLBs: weapon/shield
+  verts reweighted rigid to holding hand (233 R + 529 L), fingers
+  curled on grips; weapon-ready carry baked into idle/walk/run
+  (sword low forward-up, shield upright front-left; devil claws
+  forward); new 25-frame attack clip (windup raise + torso coil,
+  chop, recover), timed to telegraphs in main.gd (windup/charge/
+  nova raise, strike chop). Rest grip axis preserved by minimal
+  rotation — rebuilding hand basis flipped shield/blade.
+- Pivot pitch now lerped with paired lift: charge pitch 0.16 lift
+  0.26 (crawl read kept, clear of ground); windup/strike/nova
+  smaller leans, arm does the talking.
+- Mouse captured on start/click during play; plain motion orbits.
+  Released on pause/end; browser Esc (pointer-lock exit, no key
+  event) detected via capture loss -> pause. RMB drag fallback.
+Verified: --test PASS incl. LOCO, GRIP_ATTACK windup_anim=attack,
+MOUSE_LOOK yaw=-0.73 pitch=-0.45 (captured motion orbits,
+uncaptured doesn't), BOSS_CHARGE lift=0.26 pitch=0.16, full
+playthrough. Plates eyeballed: ninth_telegraph.png (raised sword,
+shield up), ninth_charge.png (boss crawling clear), grip sheet.
+Web stamp 20261216magic9 (self-heal loader kept), PCK 8,335,168 B
+chunked x6 reassembly byte-identical, live index+chunks verified
+byte-identical. APK build/TheNinthPage_v2.0.2.apk (code 28)
+debug-signed, apksigner PASS v2+v3.
+Flags: finger wrap exactness and mouse-capture feel in his browser
+are playtest calls; scripted test proves orbit gate, not browser
+pointer-lock permission.
+
+## v2.0.3 — title screen click fix (2026-12-16 19:39 feedback)
+Johnathan: unable to progress past title; clicking BEGIN THE
+READING did nothing, almost every key tried. Root cause: _input()
+runs before the GUI, and the mouse-ATK branch marked every LMB
+press handled (attack), so the overlay Button never saw the click;
+no key was bound to begin either. Same fault would have deadened
+pause RESUME and ending READ IT AGAIN. Fix: _overlay_up() gate --
+while title/pause/ending is up, combat input stands down and
+clicks/touches fall through to the overlay Buttons; Enter/Space/
+gamepad A confirms (title begin/continue, pause resume, ending
+read again); BEGIN grabs focus. Tofu glyphs in his screenshot
+(✦ ▶ ↻ ❚❚ ♪ ● ○, absent from web font) replaced with ASCII.
+Verified: new --titletest regression (real parse_input_event
+click on BEGIN -> started, click RESUME -> resumed, Enter on
+title -> started) PASS; full --test --noshot PASS. Web stamp
+20261216magic10 pushed Magic-Prototype Pages chunks-first
+index-last (59a995c), live index read back magic10 + new chunk
+lengths, PCK 8,337,936 B reassembly verified. APK
+build/TheNinthPage_v2.0.3.apk debug-signed, apksigner PASS.
+Lesson: any _input handler that marks handled must gate on game
+state; overlay screens own pointer+keys. Headless click tests
+must convert canvas->screen coords (stretch scale 0.05 at 0x0
+window) or the synthetic click lands 20x off.
+
+## v2.1.0 — game feel / first 30 seconds (2026-12-16 19:50 order)
+Johnathan: "attempt to outperform them [successful coding-agent
+games]. Go!" Study applied (mastery-study coding-agents-success):
+fun in 30s, juice is gameplay + anti-slop care signal, shareable
+moment, verification harness, ship small/complete.
+- Hitstop: real-time Engine.time_scale dip on payoff beats — Bloom
+  0.16/65ms, kill 0.14/95ms, Warden fall 0.08/170ms, hurt 0.30/55ms.
+  One arbiter in _process owns time_scale (perfect-ward slow-mo
+  0.32 outranks hitstop outranks 1.0); expiry always restores 1.0.
+- Camera shake via h/v_offset (never fights rig/mouse-look):
+  bloom 0.050, kill 0.055, boss 0.12, hurt 0.085, ward 0.035,
+  exp decay 9/s.
+- Floating popups (pooled Label3D, no depth test): -dmg, MARKED,
+  +15 VIGOUR / +25 INK / +30 INK at the event, pop-scale + rise+fade.
+- First payoff: every untaken page carries a pulsing green beacon
+  pillar readable across the garden; objective shows nearest-page
+  distance; one-line hint under objective until first page (cast
+  verb first, then follow-the-light). ASCII only (tofu lesson).
+- Sound gaps closed synth-only: dedicated kill + page-pickup chimes.
+No systems redesigned; save/title/pause/mouse-look/stick-no-attack
+untouched. No Tripo spent.
+Verified: --test PASS incl. new FEEL check (hitstop dip + restore
+to 1.0, shake decay, popup live, beacon visible, hint present) and
+full playthrough; --titletest PASS. Plates eyeballed from player
+camera: ninth_feel.png (beacon pillar, MARKED/-3 popups, hint,
+nearest 10m), ninth_shrine.png (hint + nearest 13m). Web stamp
+20261216magic11 (self-heal loader kept), PCK 8,344,464 B chunked x6
+reassembly byte-identical, chunks-first/index-last push, live
+index+chunks verified byte-identical. APK
+build/TheNinthPage_v2.1.0.apk (code 30) debug-signed, apksigner
+verify PASS v2+v3 (JAVA_HOME=~/tools/jdk17).
+Flags: hitstop/shake/popup numbers first-touch proposals for his
+playtest; beacon alpha is a taste call; hint only in Verse I
+before page 1 by design.
