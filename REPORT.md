@@ -651,3 +651,29 @@ build/TheNinthPage_v2.0.0.apk debug-signed, apksigner PASS v2+v3
 (release export unsigned -- no keystore in preset; debug used).
 Flags: numbers first-touch proposals; save is verse-granular;
 acolyte reuses devil rig at 0.72 scale.
+
+## v2.0.1 — walk/run complete for exploration (2026-12-16 19:20 feedback)
+Johnathan: basic walk too slow, running took a second before he
+broke into sprint; tighten animation, natural, comfortable control.
+Diagnosis: walk body 1.30 (keyboard/half-push ~1.05) with short
+0.53 m stride already at 131 steps/min; sprint accel 6.5 linear
+(0.62s to top) + run state gated at speed 2.25 + 0.28s blend.
+- Model v21 (build_hero_v21.py): longer strides, other clips
+  byte-identical to v20 (hash-verified). Walk A 0.17->0.230 step
+  0.75 m clip 1.64 m/s; run A 0.220->0.245 step 1.60 m clip
+  3.85 m/s, flight retained. Knees walk <=153deg run <=160deg
+  (no lock), elbows bent, toe turnout symmetric, tome pinned.
+- Controller: WALK 1.80 / RUN 4.65; half-push walk 1.58, keyboard
+  walk ~1.63; accel 12 sprint / 10 walk / 11 stop / 15 reversal
+  pivot; run pose breaks at intent+speed 1.55, run clip carries
+  decel to 2.7; locomotion blends 0.16-0.20; turn 10/7.
+Verified: --test PASS incl. LOCO sprint_frames=18 (0.30s to
+3.6 m/s, was ~1s to read as sprint), walk_speed=1.58 half-push,
+stop_frames=8; 8 dirs walk, full playthrough intact. Contact
+sheet eyeballed (stride long, tome pinned, no skirt clip).
+Web stamp 20261216magic7, PCK 8,121,280 B chunked x6 reassembly
+verified. APK build/TheNinthPage_v2.0.1.apk debug-signed,
+apksigner PASS v2+v3. v20 excluded from export (superseded).
+Flags: longer stride bought with ~3.6 cm lower pelvis (crouchier
+read is Johnathan's call); run knee margin thin (160deg peak);
+speeds/accel first-touch proposals for his playtest.

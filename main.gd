@@ -14,7 +14,7 @@ extends Node3D
 ## The north post is a wooden practice dummy; two Quaternius mannequin
 ## dummies approach and stop at arm's length (stage dressing for now).
 
-const MODEL_PATH := "res://assets/hero_tome_v20.glb"  # v20: feet oriented symmetric, gait inside leg reach, cast arc
+const MODEL_PATH := "res://assets/hero_tome_v21.glb"  # v21: longer-stride walk/run for exploration; other clips = v20
 const COMBAT_ENABLED := true   # THE NINTH PAGE: ward + dash live
 const MAGIC_ENABLED := true    # one basic magical attack (ATK / J)
 const ENEMY_PATH := "res://assets/ninth/skeleton_warrior_anim.glb"
@@ -22,15 +22,16 @@ const DEVIL_PATH := "res://assets/ninth/devil_character_anim.glb"
 const STATUE_PATH := "res://assets/ninth/guanyin_buddha.glb"
 const MODEL_SCALE := 1.8            # 0.955 m model -> ~1.72 m hero
 const MODEL_YAW_OFFSET := 0.0       # verified from player-camera captures
-const WALK_SPEED := 1.85   # brisk exploration walk (was 1.30, too slow)
-const RUN_SPEED := 4.7    # sprint top speed (was 4.0)
+const WALK_SPEED := 1.80   # brisk exploration walk (was 1.30, too slow)
+const RUN_SPEED := 4.65    # sprint top speed (was 4.0)
 const TURN_SPEED := 10.0
-# Measured stance-foot ground speeds of the v20 clips (Blender):
-# walk 0.639, run 1.821 model units/s; x MODEL_SCALE 1.8
-# = 1.15 / 3.28 m/s in game. Playback rate follows actual speed,
-# so feet plant through starts/stops/turns (no slide).
-const WALK_CLIP_SPEED := 1.15
-const RUN_CLIP_SPEED := 3.28
+# Measured stance-foot ground speeds of the v21 clips (Blender):
+# walk 0.912, run 2.138 model units/s; x MODEL_SCALE 1.8
+# = 1.64 / 3.85 m/s in game. Playback rate follows actual speed,
+# so feet plant through starts/stops/turns (no slide). Longer
+# stride (step 0.75/1.60 m) keeps cadence human at brisk speeds.
+const WALK_CLIP_SPEED := 1.64
+const RUN_CLIP_SPEED := 3.85
 const GRAVITY := 22.0
 const DIR_NAMES := ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
 
