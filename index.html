@@ -145,13 +145,13 @@ body {
   // -- the 9,378-byte 404 page -- and a stale expected
   // length. One table, no mismatch possible. PCK split
   // into 4 chunks so a truncated retry is ~489 KB, not 2 MB.
-  const chunkLen = {"index.pck": [2000000,2000000,2000000,2000000,2000000,633772],
+  const chunkLen = {"index.pck": [2000000,2000000,2000000,2000000,2000000,762112],
     "index.wasm": Array(26).fill(2000000).concat([686340])};
   async function fetchChunk(part, want, noStore){
     let lastErr = null;
     for (let attempt=0; attempt<8; attempt++){
       try {
-        const url = part + "?v=20261216magic3" + (attempt ? "&r="+attempt+"-"+Date.now() : "");
+        const url = part + "?v=20261216magic4" + (attempt ? "&r="+attempt+"-"+Date.now() : "");
         const r = await origFetch(url, noStore || attempt ? {cache:"no-store"} : undefined);
         const t = await r.text();
         const body = t.trim();
@@ -220,7 +220,7 @@ body {
 window.__loadEngineScript = async function(){
   for (let attempt=0; attempt<5; attempt++){
     try {
-      const r = await fetch("index.js?v=20261216magic3"+(attempt?"&r="+attempt:""),
+      const r = await fetch("index.js?v=20261216magic4"+(attempt?"&r="+attempt:""),
         attempt ? {cache:"no-store"} : undefined);
       const t = await r.text();
       if (r.ok && t.length === 279815){ (0,eval)(t); if (typeof Engine !== "undefined") return; }
@@ -232,7 +232,7 @@ window.__loadEngineScript = async function(){
 </script>
 		<script>
 function __aimLabInit(){
-const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":7975328,"index.wasm":39514754},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
+const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":8071584,"index.wasm":39514754},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
 const GODOT_THREADS_ENABLED = false;
 const engine = new Engine(GODOT_CONFIG);
 
