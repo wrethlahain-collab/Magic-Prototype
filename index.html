@@ -151,7 +151,7 @@ body {
     let lastErr = null;
     for (let attempt=0; attempt<8; attempt++){
       try {
-        const url = part + "?v=20261216magic7" + (attempt ? "&r="+attempt+"-"+Date.now() : "");
+        const url = part + "?v=20261216magic8" + (attempt ? "&r="+attempt+"-"+Date.now() : "");
         const r = await origFetch(url, noStore || attempt ? {cache:"no-store"} : undefined);
         const t = await r.text();
         const body = t.trim();
@@ -160,6 +160,19 @@ body {
       } catch(e){ lastErr = e; }
       await new Promise(res => setTimeout(res, Math.min(400*(attempt+1), 3000)));
     }
+    // Self-heal stale-index mismatch (2026-12-16 19:34: cached
+    // magic5 loader expected chunk5=808364, live magic6 chunk was
+    // 827672). Pages caches index.html ~600s while chunk fetches
+    // are no-store, so a refresh right after a push can pair an
+    // old loader with new chunks. Reload once cache-busted.
+    try {
+      const key = "magic-reload-20261216magic8";
+      if (!sessionStorage.getItem(key)) {
+        sessionStorage.setItem(key, "1");
+        location.replace(location.pathname + "?fresh=" + Date.now());
+        await new Promise(res => setTimeout(res, 5000));
+      }
+    } catch(e) {}
     throw lastErr;
   }
   async function loadB64(name){
@@ -220,7 +233,7 @@ body {
 window.__loadEngineScript = async function(){
   for (let attempt=0; attempt<5; attempt++){
     try {
-      const r = await fetch("index.js?v=20261216magic7"+(attempt?"&r="+attempt:""),
+      const r = await fetch("index.js?v=20261216magic8"+(attempt?"&r="+attempt:""),
         attempt ? {cache:"no-store"} : undefined);
       const t = await r.text();
       if (r.ok && t.length === 279815){ (0,eval)(t); if (typeof Engine !== "undefined") return; }
