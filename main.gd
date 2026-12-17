@@ -22,9 +22,9 @@ const DEVIL_PATH := "res://assets/ninth/devil_character_anim.glb"
 const STATUE_PATH := "res://assets/ninth/guanyin_buddha.glb"
 const MODEL_SCALE := 1.8            # 0.955 m model -> ~1.72 m hero
 const MODEL_YAW_OFFSET := 0.0       # verified from player-camera captures
-const WALK_SPEED := 1.30
-const RUN_SPEED := 4.0
-const TURN_SPEED := 8.0
+const WALK_SPEED := 1.85   # brisk exploration walk (was 1.30, too slow)
+const RUN_SPEED := 4.7    # sprint top speed (was 4.0)
+const TURN_SPEED := 10.0
 # Measured stance-foot ground speeds of the v20 clips (Blender):
 # walk 0.639, run 1.821 model units/s; x MODEL_SCALE 1.8
 # = 1.15 / 3.28 m/s in game. Playback rate follows actual speed,
@@ -95,6 +95,8 @@ var parry_count := 0                # test evidence: one parry per press
 var prev_atk_key := false
 var prev_dash_key := false
 var prev_jump_key := false
+var prev_pause_key := false
+var prev_mute_key := false
 var jumping := false
 var jump_queued := false
 const JUMP_VEL := 7.6  # ~1.3 m apex at GRAVITY 22 (proposal)
@@ -127,7 +129,42 @@ var hud_dummy: Label
 var hp := 100.0
 var ink := 70.0
 var pages_got := 0
-var phase := 0  # 0 recover pages, 1 return to shrine, 2 warden, 3 victory
+var phase := 0  # 0 recover verse pages, 1 return to shrine, 2 warden, 3 victory
+# --- complete game (v2.0.0): 9 pages, 3 verses, title/save/ending ---
+var verse := 1
+var verse_pages := 0
+var ink_max := 100.0
+var twin_bolt := false
+var game_started := false
+var game_over := false
+var paused_game := false
+var muted := false
+var deaths := 0
+var perfect_wards := 0
+var play_time := 0.0
+var world_env: Environment
+var sun_light: DirectionalLight3D
+var sky_mat_ref: ProceduralSkyMaterial
+var hud_lore: Label
+var lore_t := 0.0
+var title_overlay: Control
+var end_overlay: Control
+var pause_overlay: Control
+var music_player: AudioStreamPlayer
+const VERSE_PAGES := {
+	1: [Vector3(-12.5, 0, -8.0), Vector3(13.5, 1.22, -3.5), Vector3(-8.0, 0, 12.0)],
+	2: [Vector3(12.0, 0, 12.0), Vector3(-14.0, 0, 2.0), Vector3(6.0, 0, -14.0)],
+	3: [Vector3(-13.0, 0, -13.0), Vector3(14.0, 0, 6.0)]}
+const PAGE_LORE := [
+	"Page I — You are the Reader, last keeper of this garden.",
+	"Page II — Nine verses hold the shrine between worlds.",
+	"Page III — The Warden tore them out to unwrite it. Ink vessel deepens.",
+	"Page IV — Night falls on the garden. The guards remember you.",
+	"Page V — Acolytes of ink now hunt beside the bones.",
+	"Page VI — The tome answers twice. Twin Bolt learned.",
+	"Page VII — Storm-dawn. Two pages remain in the garden…",
+	"Page VIII — …and the ninth is in the Warden's own hand.",
+	"Page IX — The ending, restored. The garden breathes again."]
 var pages: Array = []
 var boss: Dictionary = {}
 var charging := false
@@ -224,10 +261,17 @@ func _ready() -> void:
 	_build_stage()
 	_build_player()
 	_build_ninth_set()
-	_build_enemies()
 	_build_camera()
 	_build_hud()
-	_banner("✦ THE NINTH PAGE ✦")
+	_build_music()
+	if test_mode or "--ninthshot" in OS.get_cmdline_user_args() \
+			or "--magicshot" in OS.get_cmdline_user_args() \
+			or "--shot" in OS.get_cmdline_user_args():
+		_start_game(1)
+	else:
+		_build_title()
+		if "--titleshot" in OS.get_cmdline_user_args():
+			_title_shot()
 	if test_mode:
 		_run_test()
 	elif "--ninthshot" in OS.get_cmdline_user_args():
@@ -243,6 +287,7 @@ func _build_environment() -> void:
 	var env := Environment.new()
 	var sky := Sky.new()
 	var sky_mat := ProceduralSkyMaterial.new()
+	sky_mat_ref = sky_mat
 	sky_mat.sky_top_color = Color(0.05, 0.10, 0.24)
 	sky_mat.sky_horizon_color = Color(0.36, 0.30, 0.42)
 	sky_mat.ground_bottom_color = Color(0.08, 0.10, 0.10)
@@ -261,9 +306,11 @@ func _build_environment() -> void:
 	env.fog_light_color = Color(0.24, 0.26, 0.36)
 	env.fog_density = 0.006
 	we.environment = env
+	world_env = env
 	add_child(we)
 
 	var sun := DirectionalLight3D.new()
+	sun_light = sun
 	sun.rotation_degrees = Vector3(-34.0, -52.0, 0.0)
 	sun.light_energy = 0.72
 	sun.light_color = Color(1.0, 0.72, 0.52)
@@ -850,10 +897,11 @@ func _spell_target() -> Dictionary:
 			best = c
 	return best
 
-func _cast_spell(seg: int) -> void:
+func _cast_spell(seg: int, side: float = 0.0) -> void:
 	var def: Dictionary = SPELLS[seg - 1]
 	var color: Color = def["color"]
-	var origin := _tome_hand_pos() + _facing_dir() * 0.30 + Vector3(0, 0.08, 0)
+	var origin := _tome_hand_pos() + _facing_dir() * 0.30 + Vector3(0, 0.08, 0) \
+		+ Vector3(_facing_dir().z, 0, -_facing_dir().x) * side
 	var target := _spell_target()
 	var aim := _facing_dir()
 	aim.y = 0.02
@@ -1021,7 +1069,7 @@ func _spell_impact(sp: Dictionary, point: Vector3, kind: String,
 		pass
 	elif kind == "enemy" and not enemy.is_empty():
 		enemy_hits += 1
-		ink = minf(100.0, ink + 4.0)
+		ink = minf(ink_max, ink + 4.0)
 		_damage_enemy(enemy, 1, dir, float(sp["knock"]), true)
 	print("SPELL HIT ", sp["name"], " -> ", kind)
 
@@ -1202,6 +1250,13 @@ func _prepare_animations() -> void:
 			["run", "jump"], ["jump", "idle"], ["jump", "walk"],
 			["jump", "run"]]:
 		anim.set_blend_time(pair[0], pair[1], 0.28)
+	# locomotion blends tighter than combat: sprint must READ fast
+	anim.set_blend_time("idle", "walk", 0.16)
+	anim.set_blend_time("walk", "idle", 0.18)
+	anim.set_blend_time("walk", "run", 0.18)
+	anim.set_blend_time("run", "walk", 0.20)
+	anim.set_blend_time("idle", "run", 0.18)
+	anim.set_blend_time("run", "idle", 0.18)
 
 func _make_idle(walk: Animation) -> Animation:
 	var idle := Animation.new()
@@ -1240,11 +1295,29 @@ func _make_idle(walk: Animation) -> Animation:
 # ring, "!") -> strike -> recover. The windup is the player's
 # read: dash out, or WARD inside it for a perfect parry.
 func _build_enemies() -> void:
-	for i in ENEMY_SPAWNS.size():
-		_spawn_enemy(ENEMY_SPAWNS[i], "skeleton", "PAGE GUARD")
-	print("ENEMIES spawned=", enemies.size())
+	_spawn_verse_guards(verse)
 
-func _spawn_enemy(pos: Vector3, kind: String, label_text: String) -> Dictionary:
+func _spawn_verse_guards(v: int) -> void:
+	# Guards wake near the pages they keep. Verse II adds an ink
+	# acolyte (devil rig, smaller, charges); Verse III hardens all.
+	var spots: Array = VERSE_PAGES[v]
+	var guard_hp := 3 + v  # 4 / 5 / 6
+	var guard_speed := 0.95 + 0.18 * v
+	for i in spots.size():
+		var sp: Vector3 = spots[i]
+		var gp := sp + Vector3(2.2 if sp.x < 0 else -2.2, 0.05, 1.6)
+		gp.x = clampf(gp.x, -16.0, 16.0)
+		gp.z = clampf(gp.z, -16.0, 16.0)
+		gp.y = 0.05
+		_spawn_enemy(gp, "skeleton", "PAGE GUARD",
+			{"hp": guard_hp, "speed": guard_speed})
+	if v >= 2:
+		_spawn_enemy(Vector3(0, 0.05, -6.0) if v == 2 else Vector3(-6, 0.05, 6),
+			"devil", "INK ACOLYTE",
+			{"hp": 8 + v, "speed": 1.05, "scale": 0.72})
+	print("ENEMIES verse=", v, " spawned=", enemies.size())
+
+func _spawn_enemy(pos: Vector3, kind: String, label_text: String, opts: Dictionary = {}) -> Dictionary:
 	var body := CharacterBody3D.new()
 	body.name = "Enemy_" + kind
 	body.position = pos
@@ -1262,7 +1335,7 @@ func _spawn_enemy(pos: Vector3, kind: String, label_text: String) -> Dictionary:
 	var pivot := Node3D.new()
 	body.add_child(pivot)
 	var model: Node3D = _load_glb(ENEMY_PATH if kind == "skeleton" else DEVIL_PATH)
-	var mscale := 2.05 if kind == "skeleton" else 2.75
+	var mscale := (2.05 if kind == "skeleton" else 2.75) * float(opts.get("scale", 1.0))
 	model.scale = Vector3.ONE * mscale
 	pivot.add_child(model)
 	var enemy_mats: Array = []
@@ -1365,8 +1438,10 @@ func _spawn_enemy(pos: Vector3, kind: String, label_text: String) -> Dictionary:
 		eanim.set_blend_time("idle", "walk", 0.25)
 		eanim.play("idle")
 	var e := {"body": body, "pivot": pivot, "anim": eanim, "kind": kind,
-		"hp": 4 if kind == "skeleton" else 16,
-		"max_hp": 4 if kind == "skeleton" else 16,
+		"hp": int(opts.get("hp", 4 if kind == "skeleton" else 16)),
+		"max_hp": int(opts.get("hp", 4 if kind == "skeleton" else 16)),
+		"boss": bool(opts.get("boss", false)),
+		"speed_mult": float(opts.get("speed", 1.0)),
 		"alive": true, "state": "approach", "t": 0.0,
 		"jitter": randf_range(0.92, 1.10), "arrived": false,
 		"hit_t": 0.0, "flash_t": 0.0, "mark_t": 0.0, "root_t": 0.0,
@@ -1407,16 +1482,19 @@ func _damage_enemy(e: Dictionary, dmg: int, dir: Vector3, knock: float,
 		body.collision_layer = 0
 		body.collision_mask = 0
 		_play_sfx("magic_hit", -5.0, 0.55)
-		_banner("THE WARDEN FALLS" if e["kind"] == "devil" else "GUARD DOWN  ·  +15 VIGOUR")
-		if e["kind"] == "devil":
-			phase = 3
-			_banner("✦ THE NINTH PAGE IS YOURS ✦")
+		if e.get("boss", false):
+			_on_warden_falls()
+		elif e["kind"] == "devil":
+			_banner("ACOLYTE UNWRITTEN  ·  +25 INK")
+			ink = minf(ink_max, ink + 25.0)
+			hp = minf(100.0, hp + 15.0)
 		else:
+			_banner("GUARD DOWN  ·  +15 VIGOUR")
 			hp = minf(100.0, hp + 15.0)
 	else:
 		e["hit_t"] = 0.38
-		if e["kind"] == "devil" and not e.get("phase2", false) \
-				and int(e["hp"]) <= 8:
+		if e.get("boss", false) and not e.get("phase2", false) \
+				and int(e["hp"]) * 2 <= int(e["max_hp"]):
 			_warden_phase2(e)
 		if e["state"] == "windup" and dmg >= 3:
 			e["state"] = "recover"
@@ -1438,12 +1516,13 @@ func _enemy_strike(e: Dictionary) -> void:
 		return
 	if state == "parry" and parry_t < 0.40:
 		# perfect ward: the tome drinks the blow
-		ink = minf(100.0, ink + 30.0)
+		ink = minf(ink_max, ink + 30.0)
 		e["state"] = "stagger"
 		e["t"] = 0.0
 		e["bang"].visible = false
 		slowmo_until = Time.get_ticks_msec() + 260
 		Engine.time_scale = 0.32
+		perfect_wards += 1
 		_banner("PERFECT WARD  ·  +30 INK")
 		_play_sfx("parry", -6.0, 1.3)
 		return
@@ -1500,11 +1579,12 @@ func _warden_nova(e: Dictionary) -> void:
 		_banner("SLIPPED IT")
 		return
 	if state == "parry" and parry_t < 0.40:
-		ink = minf(100.0, ink + 30.0)
+		ink = minf(ink_max, ink + 30.0)
 		e["state"] = "stagger"
 		e["t"] = 0.0
 		slowmo_until = Time.get_ticks_msec() + 260
 		Engine.time_scale = 0.32
+		perfect_wards += 1
 		_banner("PERFECT WARD  ·  +30 INK")
 		_play_sfx("parry", -6.0, 1.3)
 		return
@@ -1518,6 +1598,7 @@ func _hurt_player(dmg: float, from_pos: Vector3) -> void:
 	player.velocity += away.normalized() * 3.2
 	_play_sfx("hit1", -7.0, 0.7)
 	if hp <= 0.0:
+		deaths += 1
 		hp = 100.0
 		ink = maxf(ink, 50.0)
 		player.global_position = Vector3(0, 0.05, 6.0)
@@ -1563,8 +1644,8 @@ func _update_enemies(delta: float) -> void:
 		e["t"] = float(e["t"]) + delta
 		var vel := body.velocity
 		var want_anim := "idle"
-		var speed := ENEMY_SPEED * float(e["jitter"])
-		if e["kind"] == "devil" and int(e["hp"]) <= 8:
+		var speed := ENEMY_SPEED * float(e["jitter"]) * float(e.get("speed_mult", 1.0))
+		if e.get("boss", false) and int(e["hp"]) <= 8:
 			speed *= 1.35  # enrage: the warden stops being patient
 		match e["state"]:
 			"approach":
@@ -1589,7 +1670,7 @@ func _update_enemies(delta: float) -> void:
 						e["charges_left"] = 2 if e.get("phase2", false) else 1
 						e["bang"].visible = true
 						_play_sfx("cast2", -14.0, 0.45)
-					elif e["kind"] == "devil" and e.get("phase2", false) \
+					elif e.get("boss", false) and e.get("phase2", false) \
 							and dist > 2.6 and dist < 6.5 \
 							and float(e.get("nova_cd", 0.0)) <= 0.0:
 						e["state"] = "nova_windup"
@@ -1789,7 +1870,7 @@ func _build_hud() -> void:
 	layer.add_child(hud_state)
 
 	hud_dummy = Label.new()
-	hud_dummy.text = "PAGES  ○ ○ ○"
+	hud_dummy.text = "PAGES  ○ ○ ○ ○ ○ ○ ○ ○ ○"
 	hud_dummy.position = Vector2(18, 114)
 	hud_dummy.add_theme_font_size_override("font_size", 18)
 	hud_dummy.add_theme_color_override("font_color", Color(1.0, 0.82, 0.52))
@@ -1799,7 +1880,7 @@ func _build_hud() -> void:
 	layer.add_child(hud_dummy)
 
 	hud_objective = Label.new()
-	hud_objective.text = "Recover the 3 torn pages"
+	hud_objective.text = "Recover the nine torn pages"
 	hud_objective.set_anchors_preset(Control.PRESET_CENTER_TOP)
 	hud_objective.position = Vector2(-300, 14)
 	hud_objective.size = Vector2(600, 34)
@@ -1822,6 +1903,18 @@ func _build_hud() -> void:
 	hud_banner.add_theme_constant_override("shadow_offset_x", 3)
 	hud_banner.add_theme_constant_override("shadow_offset_y", 3)
 	layer.add_child(hud_banner)
+	hud_lore = Label.new()
+	hud_lore.text = ""
+	hud_lore.set_anchors_preset(Control.PRESET_CENTER)
+	hud_lore.position = Vector2(-450, -92)
+	hud_lore.size = Vector2(900, 34)
+	hud_lore.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hud_lore.add_theme_font_size_override("font_size", 21)
+	hud_lore.add_theme_color_override("font_color", Color(1.0, 0.93, 0.78))
+	hud_lore.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.9))
+	hud_lore.add_theme_constant_override("shadow_offset_x", 2)
+	hud_lore.add_theme_constant_override("shadow_offset_y", 2)
+	layer.add_child(hud_lore)
 	hud_hp = ProgressBar.new()
 	hud_hp.min_value = 0
 	hud_hp.max_value = 100
@@ -1858,7 +1951,7 @@ func _build_hud() -> void:
 	layer.add_child(hud_dir)
 
 	var hint := Label.new()
-	hint.text = "LMB tap = Bolt · hold = Bloom · RMB drag = camera · Space = Jump · Ctrl = Dash · K = Ward"
+	hint.text = "LMB tap = Bolt · hold = Bloom · RMB drag = camera · Space = Jump · Ctrl = Dash · K = Ward · P = Pause · M = Mute"
 	hint.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
 	hint.position = Vector2(-430, -40)
 	hint.size = Vector2(860, 30)
@@ -2154,6 +2247,8 @@ func _face_camera() -> void:
 		player.rotation.y = atan2(fwd.x, fwd.z) - MODEL_YAW_OFFSET
 
 func _attack_down() -> void:
+	if not game_started or paused_game or game_over:
+		return
 	if not MAGIC_ENABLED or atk_held:
 		return
 	atk_held = true
@@ -2249,6 +2344,8 @@ func _end_attack() -> void:
 	anim_scale = 1.0
 
 func _press_parry() -> void:
+	if not game_started or paused_game or game_over:
+		return
 	if not COMBAT_ENABLED:
 		return
 	# One press = one parry behind the arcane ward. Holding never
@@ -2281,6 +2378,8 @@ func _start_parry() -> void:
 		func() -> void: _play_sfx("parry", -9.0, 1.15))
 
 func _press_dash() -> void:
+	if not game_started or paused_game or game_over:
+		return
 	if not COMBAT_ENABLED:
 		return
 	jumping = false
@@ -2334,6 +2433,10 @@ func _process(delta: float) -> void:
 		banner_t -= delta
 		if banner_t <= 0.0 and hud_banner != null:
 			hud_banner.text = ""
+	if lore_t > 0.0:
+		lore_t -= delta
+		if lore_t <= 0.0 and hud_lore != null:
+			hud_lore.text = ""
 	if hurt_flash_t > 0.0:
 		hurt_flash_t -= delta
 	if hud_flash != null:
@@ -2412,6 +2515,22 @@ func _update_cloak(delta: float) -> void:
 
 # ---------------------------------------------------------------- movement
 func _physics_process(delta: float) -> void:
+	if not test_mode and game_started and not game_over:
+		if Input.is_physical_key_pressed(KEY_P) or Input.is_physical_key_pressed(KEY_ESCAPE):
+			if not prev_pause_key:
+				_toggle_pause()
+			prev_pause_key = true
+		else:
+			prev_pause_key = false
+		if Input.is_physical_key_pressed(KEY_M):
+			if not prev_mute_key:
+				_toggle_mute()
+			prev_mute_key = true
+		else:
+			prev_mute_key = false
+	if paused_game or game_over or not game_started:
+		_update_camera(delta)
+		return
 	_update_game(delta)
 	_update_enemies(delta)
 	if charging:
@@ -2500,6 +2619,8 @@ func _physics_process(delta: float) -> void:
 				_cast_bloom()
 			else:
 				_cast_spell(1)
+				if twin_bolt:
+					_cast_spell(1, 0.55)
 		# step-in: weight travels with the cast arc (gather, thrust,
 		# settle), no stick steering while casting
 		var vel := player.velocity
@@ -2557,7 +2678,7 @@ func _physics_process(delta: float) -> void:
 			new_state = "run"
 		else:
 			# walk speed grows with push depth up to the run boundary
-			target_speed = WALK_SPEED * clampf(0.45 + 0.75 * mag, 0.55, 1.0) * (0.45 if charging else 1.0)
+			target_speed = WALK_SPEED * clampf(0.55 + 0.65 * mag, 0.62, 1.0) * (0.45 if charging else 1.0)
 			new_state = "walk"
 
 	# Eased velocity: gentle launch, firmer settle, curved turns --
@@ -2566,11 +2687,15 @@ func _physics_process(delta: float) -> void:
 	var vel := player.velocity
 	var hv := Vector2(vel.x, vel.z)
 	var cur_speed := hv.length()
-	var accel := 6.5
+	# Snappy but eased: full sprint in ~0.4s (was ~0.65s + late anim
+	# state + 0.28 blend = "a second before he breaks into sprint").
+	var accel := 12.0 if want_run else 10.0
 	if wish == Vector3.ZERO:
-		accel = 8.5
+		accel = 11.0
 	elif target_speed < cur_speed:
-		accel = 7.5
+		accel = 10.0
+	elif cur_speed > 0.5 and Vector2(wish.x, wish.z).dot(hv.normalized()) < 0.2:
+		accel = 15.0  # plant and pivot on direction reversals
 	if jumping:
 		accel = 3.2  # air control: steer, don't teleport
 	hv = hv.move_toward(Vector2(wish.x, wish.z) * target_speed,
@@ -2601,7 +2726,7 @@ func _physics_process(delta: float) -> void:
 
 	if wish != Vector3.ZERO:
 		var target_yaw := atan2(wish.x, wish.z) - MODEL_YAW_OFFSET
-		var turn_rate := TURN_SPEED if cur_speed < 2.0 else 5.5
+		var turn_rate := TURN_SPEED if cur_speed < 2.0 else 7.0
 		player.rotation.y = lerp_angle(player.rotation.y, target_yaw,
 			1.0 - exp(-turn_rate * delta))
 
@@ -2616,8 +2741,9 @@ func _physics_process(delta: float) -> void:
 		return
 	if wish == Vector3.ZERO and speed_now < 0.18:
 		new_state = "idle"
-	elif speed_now > 2.25 or (state == "run" and speed_now > 1.95
-			and want_run):
+	elif speed_now > 2.7 or (want_run and speed_now > 1.55):
+		# sprint pose breaks early on intent+speed; on release the run
+		# clip carries the decel down to walk band (no foot slide)
 		new_state = "run"
 	else:
 		new_state = "walk"
@@ -2638,16 +2764,23 @@ func _update_hud() -> void:
 	hud_dir.text = show_dir
 	if hud_hp != null:
 		hud_hp.value = hp
+		hud_ink.max_value = ink_max
 		hud_ink.value = ink
 	var pips := ""
-	for i in 3:
+	for i in 9:
 		pips += ("● " if i < pages_got else "○ ")
 	hud_dummy.text = "PAGES  " + pips
 	if hud_objective != null:
-		hud_objective.text = ["Recover the 3 torn pages",
-			"Return the pages to the shrine",
-			"Face the Warden",
-			"✦ The Ninth Page is yours ✦"][phase]
+		var verse_names := ["", "VERSE I · DUSK", "VERSE II · NIGHT", "VERSE III · STORM-DAWN"]
+		if phase == 0:
+			hud_objective.text = "%s — recover the torn pages (%d/%d)" % \
+				[verse_names[verse], verse_pages, VERSE_PAGES[verse].size()]
+		elif phase == 1:
+			hud_objective.text = "Return the pages to Guanyin's shrine"
+		elif phase == 2:
+			hud_objective.text = "Face the Warden — take back the ninth page"
+		else:
+			hud_objective.text = "✦ The tome is whole ✦"
 
 func _set_state(new_state: String, speed: float) -> void:
 	if anim == null:
@@ -2657,9 +2790,9 @@ func _set_state(new_state: String, speed: float) -> void:
 		anim.play(state)
 	match state:
 		"walk":
-			anim_scale = clampf(speed / WALK_CLIP_SPEED, 0.35, 2.45)
+			anim_scale = clampf(speed / WALK_CLIP_SPEED, 0.40, 1.60)
 		"run":
-			anim_scale = clampf(speed / RUN_CLIP_SPEED, 0.60, 1.65)
+			anim_scale = clampf(speed / RUN_CLIP_SPEED, 0.55, 1.50)
 		_:
 			anim_scale = 1.0
 
@@ -2727,9 +2860,15 @@ func _build_ninth_set() -> void:
 		bl.omni_range = 7.0
 		bl.position = Vector3(bx, 1.7, -13.8)
 		stage.add_child(bl)
-	# the 3 torn pages on pedestals, guarded
-	for i in PAGE_SPOTS.size():
-		var spot: Vector3 = PAGE_SPOTS[i]
+	# pages spawn per verse from _start_game / verse transition
+
+func _spawn_pages(v: int) -> void:
+	var stage := get_node("Stage") as Node3D
+	var stone_dark := mat("stone_dark", Color(0.30, 0.31, 0.34))
+	pages.clear()
+	var spots: Array = VERSE_PAGES[v]
+	for i in spots.size():
+		var spot: Vector3 = spots[i]
 		_cyl(stage, Vector3(spot.x, spot.y + 0.45, spot.z), 0.34, 0.9, stone_dark)
 		var page := Node3D.new()
 		page.position = Vector3(spot.x, spot.y + 1.35, spot.z)
@@ -2766,9 +2905,10 @@ func _build_ninth_set() -> void:
 			"t": randf() * TAU, "base_y": spot.y + 1.35})
 
 func _update_game(delta: float) -> void:
-	if player == null:
+	if player == null or not game_started or game_over or paused_game:
 		return
-	ink = minf(100.0, ink + 5.0 * delta)
+	play_time += delta
+	ink = minf(ink_max, ink + 5.0 * delta)
 	if phase == 0:
 		for pg in pages:
 			if pg["taken"]:
@@ -2780,20 +2920,322 @@ func _update_game(delta: float) -> void:
 				pg["taken"] = true
 				pg["node"].visible = false
 				pages_got += 1
-				ink = minf(100.0, ink + 25.0)
+				verse_pages += 1
+				ink = minf(ink_max, ink + 25.0)
 				_play_sfx("cast3", -6.0, 1.1)
-				_banner("PAGE RECOVERED  %d / 3" % pages_got)
-				if pages_got >= 3:
+				_show_lore(PAGE_LORE[pages_got - 1])
+				_banner("PAGE RECOVERED  %d / 9" % pages_got)
+				if pages_got == 3:
+					ink_max = 150.0
+					ink = ink_max
+				elif pages_got == 6:
+					twin_bolt = true
+				_save_game()
+				if verse_pages >= VERSE_PAGES[verse].size():
 					phase = 1
 					_banner("RETURN THE PAGES TO THE SHRINE")
 	elif phase == 1:
 		var d := Vector2(player.global_position.x - SHRINE_POS.x,
 			player.global_position.z - SHRINE_POS.z).length()
 		if d < 1.9:
-			phase = 2
-			boss = _spawn_enemy(Vector3(0, 0.05, -11.5), "devil", "THE WARDEN")
-			_banner("THE WARDEN WAKES")
-			_play_sfx("cast2", -5.0, 0.5)
+			if verse < 3:
+				_start_verse(verse + 1)
+			else:
+				phase = 2
+				hp = 100.0
+				ink = ink_max
+				boss = _spawn_enemy(Vector3(0, 0.05, -11.5), "devil",
+					"THE WARDEN", {"boss": true, "hp": 18})
+				_banner("THE WARDEN HOLDS THE NINTH PAGE")
+				_show_lore("Eight verses restored. He kept the ending for himself.")
+				_play_sfx("cast2", -5.0, 0.5)
+	# shrine mercy: standing in the ring slowly mends the Reader
+	if phase != 2:
+		var sd := Vector2(player.global_position.x - SHRINE_POS.x,
+			player.global_position.z - SHRINE_POS.z).length()
+		if sd < 2.2 and hp < 100.0:
+			hp = minf(100.0, hp + 9.0 * delta)
+
+# ---------------------------------------------------------------- game flow
+# Complete game (v2.0.0): title -> Verse I dusk -> Verse II night ->
+# Verse III storm-dawn -> Warden -> ending. Save at verse granularity.
+func _show_lore(text: String) -> void:
+	lore_t = 4.2
+	if hud_lore != null:
+		hud_lore.text = text
+	print("LORE ", text)
+
+func _start_game(from_verse: int) -> void:
+	verse = clampi(from_verse, 1, 3)
+	pages_got = (verse - 1) * 3
+	verse_pages = 0
+	phase = 0
+	hp = 100.0
+	ink_max = 150.0 if verse >= 2 else 100.0
+	twin_bolt = verse >= 3
+	ink = ink_max
+	game_started = true
+	game_over = false
+	paused_game = false
+	if title_overlay != null:
+		title_overlay.visible = false
+	if end_overlay != null:
+		end_overlay.visible = false
+	_apply_verse_env(verse)
+	_spawn_pages(verse)
+	_spawn_verse_guards(verse)
+	_banner("✦ THE NINTH PAGE ✦" if verse == 1 else "VERSE %s" % ["", "I", "II", "III"][verse])
+	_show_lore("You are the Reader. Recover the nine torn pages." if verse == 1
+		else "The garden darkens. The verses continue.")
+	_save_game()
+	if music_player != null and not muted:
+		music_player.play()
+
+func _start_verse(v: int) -> void:
+	# Pages returned: the shrine drinks them, the garden turns.
+	verse = v
+	verse_pages = 0
+	phase = 0
+	hp = 100.0
+	ink = ink_max
+	for e in enemies:
+		if is_instance_valid(e["body"]):
+			e["body"].queue_free()
+	enemies.clear()
+	boss = {}
+	_apply_verse_env(v)
+	_spawn_pages(v)
+	_spawn_verse_guards(v)
+	_banner("VERSE %s" % ["", "I · DUSK", "II · NIGHT", "III · STORM-DAWN"][v])
+	_show_lore("Night falls. Acolytes of ink hunt beside the bones." if v == 2
+		else "Storm-dawn. The Warden is close now.")
+	_play_sfx("cast3", -6.0, 0.8)
+	_save_game()
+
+func _apply_verse_env(v: int) -> void:
+	if world_env == null or sky_mat_ref == null or sun_light == null:
+		return
+	match v:
+		1:  # dusk
+			sky_mat_ref.sky_top_color = Color(0.05, 0.10, 0.24)
+			sky_mat_ref.sky_horizon_color = Color(0.36, 0.30, 0.42)
+			world_env.ambient_light_energy = 0.42
+			world_env.fog_density = 0.006
+			world_env.fog_light_color = Color(0.24, 0.26, 0.36)
+			sun_light.light_energy = 0.72
+			sun_light.light_color = Color(1.0, 0.72, 0.52)
+		2:  # night
+			sky_mat_ref.sky_top_color = Color(0.01, 0.02, 0.08)
+			sky_mat_ref.sky_horizon_color = Color(0.08, 0.10, 0.20)
+			world_env.ambient_light_energy = 0.30
+			world_env.fog_density = 0.011
+			world_env.fog_light_color = Color(0.10, 0.13, 0.22)
+			sun_light.light_energy = 0.34
+			sun_light.light_color = Color(0.62, 0.72, 1.0)
+		3:  # storm-dawn
+			sky_mat_ref.sky_top_color = Color(0.10, 0.16, 0.18)
+			sky_mat_ref.sky_horizon_color = Color(0.42, 0.46, 0.38)
+			world_env.ambient_light_energy = 0.38
+			world_env.fog_density = 0.009
+			world_env.fog_light_color = Color(0.30, 0.36, 0.32)
+			sun_light.light_energy = 0.55
+			sun_light.light_color = Color(0.85, 0.95, 0.80)
+
+func _on_warden_falls() -> void:
+	phase = 3
+	pages_got = 9
+	game_over = true
+	_banner("✦ THE NINTH PAGE IS YOURS ✦")
+	_show_lore(PAGE_LORE[8])
+	_play_sfx("cast3", -5.0, 0.9)
+	# clear the save: the story is finished, next run is a new reading
+	if FileAccess.file_exists("user://ninth_page_save.cfg"):
+		DirAccess.remove_absolute("user://ninth_page_save.cfg")
+	_build_end()
+
+func _save_game() -> void:
+	if test_mode:
+		return
+	var cfg := ConfigFile.new()
+	cfg.set_value("game", "verse", verse)
+	cfg.set_value("game", "deaths", deaths)
+	cfg.set_value("game", "perfect_wards", perfect_wards)
+	cfg.save("user://ninth_page_save.cfg")
+
+func _load_save() -> Dictionary:
+	var cfg := ConfigFile.new()
+	if cfg.load("user://ninth_page_save.cfg") != OK:
+		return {}
+	return {"verse": int(cfg.get_value("game", "verse", 1)),
+		"deaths": int(cfg.get_value("game", "deaths", 0)),
+		"perfect_wards": int(cfg.get_value("game", "perfect_wards", 0))}
+
+func _overlay_panel() -> VBoxContainer:
+	var layer := CanvasLayer.new()
+	layer.layer = 10
+	add_child(layer)
+	var root := PanelContainer.new()
+	root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root.add_theme_stylebox_override("panel",
+		_panel_style(Color(0.03, 0.05, 0.06, 0.82), 0))
+	layer.add_child(root)
+	var center := CenterContainer.new()
+	root.add_child(center)
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 14)
+	center.add_child(vbox)
+	root.set_meta("layer", layer)
+	return vbox
+
+func _overlay_label(parent: Control, text: String, size_px: int,
+		color: Color) -> Label:
+	var lab := Label.new()
+	lab.text = text
+	lab.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lab.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lab.custom_minimum_size = Vector2(760, 0)
+	lab.add_theme_font_size_override("font_size", size_px)
+	lab.add_theme_color_override("font_color", color)
+	parent.add_child(lab)
+	return lab
+
+func _overlay_button(parent: Control, text: String) -> Button:
+	var btn := Button.new()
+	btn.text = text
+	btn.custom_minimum_size = Vector2(340, 58)
+	btn.add_theme_font_size_override("font_size", 24)
+	btn.add_theme_stylebox_override("normal",
+		_panel_style(Color(0.05, 0.42, 0.20, 0.95), 16))
+	btn.add_theme_stylebox_override("hover",
+		_panel_style(Color(0.10, 0.62, 0.30, 0.98), 16))
+	btn.add_theme_stylebox_override("pressed",
+		_panel_style(Color(0.20, 0.90, 0.42, 0.98), 16))
+	var holder := CenterContainer.new()
+	holder.add_child(btn)
+	parent.add_child(holder)
+	return btn
+
+func _build_title() -> void:
+	var vbox := _overlay_panel()
+	title_overlay = vbox.get_parent().get_parent() as Control
+	_overlay_label(vbox, "✦ THE NINTH PAGE ✦", 54, Color(0.65, 1.0, 0.72))
+	_overlay_label(vbox,
+		"You are the Reader, last keeper of Guanyin's shrine-garden.\n"
+		+ "The tome's nine verses hold the garden between worlds —\n"
+		+ "and the Warden tore them out to unwrite it.\n"
+		+ "Recover all nine pages. Restore the ending.",
+		21, Color(1.0, 0.95, 0.85))
+	_overlay_label(vbox,
+		"Tap ATK / LMB: Verdant Bolt (marks) · Hold: Bloom Burst (detonates)\n"
+		+ "WARD inside a telegraph (!): perfect ward feeds Ink\n"
+		+ "Dash slips strikes · WASD/stick move · Shift/full-push run · Space jump",
+		18, Color(0.80, 0.92, 0.85))
+	var begin := _overlay_button(vbox, "▶  BEGIN THE READING")
+	begin.pressed.connect(func() -> void:
+		deaths = 0
+		perfect_wards = 0
+		play_time = 0.0
+		_start_game(1))
+	var save := _load_save()
+	if not save.is_empty() and int(save["verse"]) > 1:
+		var cont := _overlay_button(vbox,
+			"↻  CONTINUE — VERSE %s" % ["", "I", "II", "III"][int(save["verse"])])
+		cont.pressed.connect(func() -> void:
+			deaths = int(save["deaths"])
+			perfect_wards = int(save["perfect_wards"])
+			_start_game(int(save["verse"])))
+
+func _build_end() -> void:
+	var vbox := _overlay_panel()
+	end_overlay = vbox.get_parent().get_parent() as Control
+	var mins := int(play_time) / 60
+	var secs := int(play_time) % 60
+	_overlay_label(vbox, "✦ THE TOME IS WHOLE ✦", 48, Color(0.65, 1.0, 0.72))
+	_overlay_label(vbox,
+		"Nine verses restored. The Warden unwritten.\n"
+		+ "Guanyin's garden breathes between worlds again —\n"
+		+ "and the Reader may finally close the book.",
+		21, Color(1.0, 0.95, 0.85))
+	_overlay_label(vbox,
+		"Time %d:%02d · Perfect wards %d · Falls %d" % [mins, secs, perfect_wards, deaths],
+		20, Color(1.0, 0.88, 0.62))
+	_overlay_label(vbox,
+		"THE NINTH PAGE — designed, built and finished by Iggy\n"
+		+ "for Johnathan. Models: Hero, skeleton, devil, Guanyin (uploaded).\n"
+		+ "Every sound synthesised. Thank you for reading.",
+		17, Color(0.80, 0.92, 0.85))
+	var again := _overlay_button(vbox, "↻  READ IT AGAIN")
+	again.pressed.connect(func() -> void:
+		get_tree().reload_current_scene())
+
+func _toggle_pause() -> void:
+	paused_game = not paused_game
+	if paused_game:
+		var vbox := _overlay_panel()
+		pause_overlay = vbox.get_parent().get_parent() as Control
+		_overlay_label(vbox, "❚❚ PAUSED", 40, Color(0.65, 1.0, 0.72))
+		_overlay_label(vbox,
+			"Verse %s · Pages %d/9 · Perfect wards %d" % [
+				["", "I", "II", "III"][verse], pages_got, perfect_wards],
+			20, Color(1.0, 0.95, 0.85))
+		var resume := _overlay_button(vbox, "▶  RESUME")
+		resume.pressed.connect(_toggle_pause)
+		var restart := _overlay_button(vbox, "↻  RESTART VERSE")
+		restart.pressed.connect(func() -> void:
+			paused_game = false
+			if pause_overlay != null:
+				pause_overlay.visible = false
+			for e in enemies:
+				if is_instance_valid(e["body"]):
+					e["body"].queue_free()
+			enemies.clear()
+			boss = {}
+			_start_game(verse))
+		var mute := _overlay_button(vbox, "♪  SOUND ON/OFF")
+		mute.pressed.connect(_toggle_mute)
+	elif pause_overlay != null:
+		pause_overlay.visible = false
+
+func _toggle_mute() -> void:
+	muted = not muted
+	AudioServer.set_bus_mute(0, muted)
+	_banner("SOUND OFF" if muted else "SOUND ON")
+
+func _build_music() -> void:
+	# Slow synth pad: Am – F – C – G, sine partials, seamless loop.
+	var rate := 11025
+	var chord_len := 3.0
+	var chords := [[110.0, 164.81, 261.63], [87.31, 130.81, 220.0],
+		[98.0, 146.83, 246.94], [98.0, 196.0, 293.66]]
+	var total := int(rate * chord_len * chords.size())
+	var samples := PackedFloat32Array()
+	samples.resize(total)
+	for ci in chords.size():
+		for i in int(rate * chord_len):
+			var t := float(i) / rate
+			var env := sin(PI * clampf(t / chord_len, 0.0, 1.0))
+			env = 0.25 + 0.75 * env
+			var v := 0.0
+			for f in chords[ci]:
+				v += sin(TAU * f * t) * 0.16
+				v += sin(TAU * f * 2.0 * t) * 0.05
+				v += sin(TAU * f * 3.01 * t) * 0.02
+			samples[ci * int(rate * chord_len) + i] = v * env * 0.5
+	var wav := _wav_from(samples, rate)
+	wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	wav.loop_begin = 0
+	wav.loop_end = total
+	music_player = AudioStreamPlayer.new()
+	music_player.stream = wav
+	music_player.volume_db = -16.0
+	add_child(music_player)
+
+
+func _title_shot() -> void:
+	for f in 40:
+		await get_tree().process_frame
+	await _shot("ninth_title")
+	get_tree().quit(0)
 
 func _ninth_shot() -> void:
 	enemies_active = false
@@ -2899,6 +3341,43 @@ func _run_test() -> void:
 	if not iok:
 		fails += 1
 	await _shot("final_idle")
+	# --- locomotion feel: sprint break + brisk walk + firm stop
+	player.global_position = Vector3(0, 0.05, 6.0)
+	player.velocity = Vector3.ZERO
+	test_input = Vector2(0, 1)
+	var sprint_frames := 0
+	while sprint_frames < 60 and Vector2(player.velocity.x,
+			player.velocity.z).length() < 3.5:
+		await get_tree().physics_frame
+		sprint_frames += 1
+	var sprint_ok: bool = sprint_frames <= 24 and state == "run"
+	print("LOCO sprint_frames=", sprint_frames, " speed=",
+		snappedf(Vector2(player.velocity.x, player.velocity.z).length(), 0.01),
+		" ", "OK" if sprint_ok else "FAIL")
+	if not sprint_ok:
+		fails += 1
+	player.global_position = Vector3(0, 0.05, 6.0)
+	player.velocity = Vector3.ZERO
+	test_input = Vector2(0, 0.5)
+	for f in 60:
+		await get_tree().physics_frame
+	var walk_speed := Vector2(player.velocity.x, player.velocity.z).length()
+	var walk_ok: bool = state == "walk" and walk_speed > 1.35 \
+		and walk_speed < 2.05
+	print("LOCO walk_speed=", snappedf(walk_speed, 0.01),
+		" state=", state, " ", "OK" if walk_ok else "FAIL")
+	if not walk_ok:
+		fails += 1
+	test_input = Vector2.ZERO
+	var stop_frames := 0
+	while stop_frames < 60 and state != "idle":
+		await get_tree().physics_frame
+		stop_frames += 1
+	var stop_ok: bool = stop_frames <= 40 and state == "idle"
+	print("LOCO stop_frames=", stop_frames, " ",
+		"OK" if stop_ok else "FAIL")
+	if not stop_ok:
+		fails += 1
 	# --- regression: movement stick must never attack. v0.6.0 shipped
 	# from a frozen pre-fix snapshot and brought the bug back (touch
 	# mouse-twin = left-click attack). Now emulate_mouse_from_touch is
@@ -3088,23 +3567,46 @@ func _run_test() -> void:
 		"OK" if jump_ok else "FAIL")
 	if not jump_ok:
 		fails += 1
-	# --- pages -> shrine -> warden -> victory
-	for pg in pages:
-		var pp: Vector3 = pg["pos"]
-		player.global_position = Vector3(pp.x, pp.y + 0.05, pp.z + 0.8)
+	# --- complete game: 3 verses, 8 pages, shrine, warden, ending
+	for v in [1, 2, 3]:
+		for pg in pages.duplicate():
+			var pp: Vector3 = pg["pos"]
+			player.global_position = Vector3(pp.x, pp.y + 0.05, pp.z + 0.8)
+			player.velocity = Vector3.ZERO
+			for f in 12:
+				await get_tree().physics_frame
+		var verse_ok: bool = verse == v and phase == 1
+		print("VERSE ", v, " pages=", pages_got, " phase=", phase,
+			" ink_max=", ink_max, " twin=", twin_bolt, " ",
+			"OK" if verse_ok else "FAIL")
+		if not verse_ok:
+			fails += 1
+		player.global_position = SHRINE_POS + Vector3(0, 0.05, 0)
 		player.velocity = Vector3.ZERO
-		for f in 12:
+		for f in 14:
 			await get_tree().physics_frame
-	var pages_ok: bool = pages_got == 3 and phase == 1
-	print("PAGES got=", pages_got, " phase=", phase, " ",
-		"OK" if pages_ok else "FAIL")
+		if v == 1:
+			var acolyte := false
+			for e in enemies:
+				if e["label_text"] == "INK ACOLYTE":
+					acolyte = true
+			var v2_ok: bool = verse == 2 and ink_max == 150.0 and acolyte
+			print("VERSE2_START verse=", verse, " acolyte=", acolyte,
+				" ", "OK" if v2_ok else "FAIL")
+			if not v2_ok:
+				fails += 1
+		elif v == 2:
+			var v3_ok: bool = verse == 3 and twin_bolt
+			print("VERSE3_START verse=", verse, " twin=", twin_bolt,
+				" ", "OK" if v3_ok else "FAIL")
+			if not v3_ok:
+				fails += 1
+	var pages_ok: bool = pages_got == 8
+	print("PAGES got=", pages_got, " ", "OK" if pages_ok else "FAIL")
 	if not pages_ok:
 		fails += 1
-	player.global_position = SHRINE_POS + Vector3(0, 0.05, 0)
-	for f in 12:
-		await get_tree().physics_frame
 	var boss_ok: bool = phase == 2 and not boss.is_empty() \
-		and boss["alive"]
+		and boss["alive"] and boss.get("boss", false)
 	print("BOSS phase=", phase, " spawned=", not boss.is_empty(),
 		" ", "OK" if boss_ok else "FAIL")
 	if not boss_ok:
@@ -3113,7 +3615,7 @@ func _run_test() -> void:
 	if boss_ok:
 		# phase 2: crossing half health summons two wraiths
 		var enemies_before := enemies.size()
-		_damage_enemy(boss, 8, Vector3(0, 0, 1), 0.0, false)
+		_damage_enemy(boss, 9, Vector3(0, 0, 1), 0.0, false)
 		var p2_ok: bool = boss.get("phase2", false) \
 			and enemies.size() == enemies_before + 2
 		print("WARDEN_PHASE2 summoned=", enemies.size() - enemies_before,
@@ -3143,8 +3645,11 @@ func _run_test() -> void:
 		Engine.time_scale = 1.0
 		enemies_active = false
 		_damage_enemy(boss, 99, Vector3(0, 0, 1), 1.0, false)
-	var win_ok: bool = phase == 3
-	print("VICTORY phase=", phase, " ", "OK" if win_ok else "FAIL")
+	var win_ok: bool = phase == 3 and pages_got == 9 and game_over \
+		and end_overlay != null and end_overlay.visible
+	print("VICTORY phase=", phase, " pages=", pages_got,
+		" ending=", end_overlay != null and end_overlay.visible,
+		" ", "OK" if win_ok else "FAIL")
 	if not win_ok:
 		fails += 1
 	# let the dummy wobble settle upright

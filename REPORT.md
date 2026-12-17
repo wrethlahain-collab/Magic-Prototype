@@ -624,3 +624,30 @@ build/TheNinthPage_v1.2.0.apk debug-signed, apksigner PASS v2+v3.
 Flags: run crouchier (leg reach); strafe/backpedal/turn180 still
 carry old right-toe yaw (unbound clips); cast cocked hand claw
 pose weakest; nova/phase2 numbers first-touch proposals.
+
+## v2.0.0 — THE NINTH PAGE, complete game (2026-12-16 18:49)
+Johnathan: "Build a complete finished game. Apply all the knowledge
+and skills you can muster. Make no mistakes." + real questions:
+where are the other 6 pages, who am I, what am I fighting for.
+Answer built in: you are the Reader, last keeper of Guanyin's
+shrine-garden; nine verses hold it between worlds; the Warden tore
+them out to unwrite it. Full arc: title screen (story/controls/
+begin/continue) -> Verse I dusk (3 pages, skeleton guards) ->
+Verse II night/fog (3 pages, faster guards + ink acolyte chargers)
+-> Verse III storm-dawn (2 pages, hardened guards + acolyte) ->
+return 8 to shrine -> Warden holds the ninth (charge pairs, Ink
+Nova, phase-2 wraith summon, enrage) -> ending screen with stats
+(time/perfect wards/falls), credits, read-again. Each page carries
+a lore line; 3 pages deepen Ink vessel to 150, 6 pages teach Twin
+Bolt. Shrine ring mends HP. Save at verse granularity (user://,
+continue from title), pause (P/Esc) with restart-verse + mute (M),
+synth pad music loop (Am-F-C-G, no assets).
+Verified: scripted full playthrough --test PASS (all prior checks +
+VERSE 1/2/3 pages 3/6/8, acolyte present, ink_max 150, twin bolt,
+boss, phase2 summon, nova ward, VICTORY pages=9 ending visible).
+Title plate eyeballed (ninth_title.png). Web stamp 20261216magic6,
+PCK 8,120,752 B chunked x6 reassembly verified. APK
+build/TheNinthPage_v2.0.0.apk debug-signed, apksigner PASS v2+v3
+(release export unsigned -- no keystore in preset; debug used).
+Flags: numbers first-touch proposals; save is verse-granular;
+acolyte reuses devil rig at 0.72 scale.
