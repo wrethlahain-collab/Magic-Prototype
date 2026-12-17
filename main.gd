@@ -15,9 +15,11 @@ extends Node3D
 ## dummies approach and stop at arm's length (stage dressing for now).
 
 const MODEL_PATH := "res://assets/hero_tome_v18.glb"  # BASIC capeless Hero + tome left hand above waist (v18)
-const COMBAT_ENABLED := false  # no sword/parry/dash in this build
+const COMBAT_ENABLED := true   # THE NINTH PAGE: ward + dash live
 const MAGIC_ENABLED := true    # one basic magical attack (ATK / J)
-const ENEMY_PATH := "res://assets/quaternius_dummy.glb"  # UAL mannequin, stripped to idle/walk/hit/death
+const ENEMY_PATH := "res://assets/ninth/skeleton_warrior_anim.glb"
+const DEVIL_PATH := "res://assets/ninth/devil_character_anim.glb"
+const STATUE_PATH := "res://assets/ninth/guanyin_buddha.glb"
 const MODEL_SCALE := 1.8            # 0.955 m model -> ~1.72 m hero
 const MODEL_YAW_OFFSET := 0.0       # verified from player-camera captures
 const WALK_SPEED := 1.30
@@ -59,8 +61,8 @@ const SPELL_ARC_DOT := 0.20         # facing cone for target assist
 const SPELLS := [
 	{"name": "VERDANT BOLT", "color": Color(0.18, 1.0, 0.38),
 		"speed": 13.0, "radius": 0.14, "knock": 1.6},
-	{"name": "EMBER ORB", "color": Color(1.0, 0.45, 0.12),
-		"speed": 10.5, "radius": 0.19, "knock": 2.4},
+	{"name": "BLOOM BURST", "color": Color(0.30, 1.0, 0.45),
+		"speed": 10.5, "radius": 0.19, "knock": 3.4},
 	{"name": "FROST LANCE", "color": Color(0.35, 0.85, 1.0),
 		"speed": 15.0, "radius": 0.16, "knock": 3.2},
 ]
@@ -117,6 +119,26 @@ var cloak_probe := false
 var hud_state: Label
 var hud_dir: Label
 var hud_dummy: Label
+# --- THE NINTH PAGE game state (lead build, 2026-12-16) ---
+var hp := 100.0
+var ink := 70.0
+var pages_got := 0
+var phase := 0  # 0 recover pages, 1 return to shrine, 2 warden, 3 victory
+var pages: Array = []
+var boss: Dictionary = {}
+var charging := false
+var charge_t := 0.0
+var queued_seg := 0
+var banner_t := 0.0
+var hurt_flash_t := 0.0
+var slowmo_until := 0
+var hud_objective: Label
+var hud_banner: Label
+var hud_hp: ProgressBar
+var hud_ink: ProgressBar
+var hud_flash: ColorRect
+const PAGE_SPOTS := [Vector3(-12.5, 0, -8.0), Vector3(13.5, 1.22, -3.5), Vector3(-8.0, 0, 12.0)]
+const SHRINE_POS := Vector3(0, 0, -13.2)
 var tome_node: Node3D               # open tome, left hand (v16 model)
 var cast_arm_bones: Array = []      # right arm chain, procedural cast raise
 var sword_node: Node3D              # must stay null: sword removed
@@ -143,9 +165,9 @@ var sfx_next := 0
 var sfx_hit_variant := 0
 var sfx_counts := {}                # test evidence: plays per sound
 # placeholder enemies: Quaternius mannequins that approach and hold
-const ENEMY_SPAWNS := [Vector3(-6.5, 0.05, -10.0), Vector3(6.5, 0.05, -10.0)]
-const ENEMY_SPEED := 1.35           # proposal: slower than hero walk
-const ENEMY_STOP_DIST := 1.65       # arm's length, proposal
+const ENEMY_SPAWNS := [Vector3(-10.5, 0.05, -6.0), Vector3(10.5, 0.05, -6.5), Vector3(-5.5, 0.05, 10.0)]
+const ENEMY_SPEED := 1.55           # proposal: slower than hero walk
+const ENEMY_STOP_DIST := 1.95       # arm's length, proposal
 const ENEMY_SEPARATION := 1.15
 var enemies: Array = []             # {body, anim, jitter, arrived}
 var enemies_active := true          # test parks them until its segment
@@ -196,11 +218,15 @@ func _ready() -> void:
 	_build_environment()
 	_build_stage()
 	_build_player()
+	_build_ninth_set()
 	_build_enemies()
 	_build_camera()
 	_build_hud()
+	_banner("✦ THE NINTH PAGE ✦")
 	if test_mode:
 		_run_test()
+	elif "--ninthshot" in OS.get_cmdline_user_args():
+		_ninth_shot()
 	elif "--magicshot" in OS.get_cmdline_user_args():
 		_magic_shot()
 	elif "--shot" in OS.get_cmdline_user_args():
@@ -212,29 +238,30 @@ func _build_environment() -> void:
 	var env := Environment.new()
 	var sky := Sky.new()
 	var sky_mat := ProceduralSkyMaterial.new()
-	sky_mat.sky_top_color = Color(0.16, 0.38, 0.68)
-	sky_mat.sky_horizon_color = Color(0.62, 0.74, 0.82)
-	sky_mat.ground_bottom_color = Color(0.32, 0.36, 0.30)
-	sky_mat.ground_horizon_color = Color(0.72, 0.76, 0.74)
+	sky_mat.sky_top_color = Color(0.05, 0.10, 0.24)
+	sky_mat.sky_horizon_color = Color(0.36, 0.30, 0.42)
+	sky_mat.ground_bottom_color = Color(0.08, 0.10, 0.10)
+	sky_mat.ground_horizon_color = Color(0.30, 0.32, 0.30)
 	sky.sky_material = sky_mat
 	env.sky = sky
 	env.background_mode = Environment.BG_SKY
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_energy = 0.34
+	env.ambient_light_energy = 0.42
 	env.tonemap_exposure = 0.82
 	env.adjustment_enabled = true
 	env.adjustment_saturation = 1.18
 	env.adjustment_contrast = 1.06
 	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
 	env.fog_enabled = true
-	env.fog_light_color = Color(0.78, 0.84, 0.88)
-	env.fog_density = 0.003
+	env.fog_light_color = Color(0.24, 0.26, 0.36)
+	env.fog_density = 0.006
 	we.environment = env
 	add_child(we)
 
 	var sun := DirectionalLight3D.new()
-	sun.rotation_degrees = Vector3(-52.0, -38.0, 0.0)
-	sun.light_energy = 1.0
+	sun.rotation_degrees = Vector3(-34.0, -52.0, 0.0)
+	sun.light_energy = 0.72
+	sun.light_color = Color(1.0, 0.72, 0.52)
 	sun.shadow_enabled = true
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
 	sun.directional_shadow_max_distance = 60.0
@@ -307,11 +334,11 @@ void fragment() {
 	vec2 g = abs(fract(wp.xz) - 0.5);
 	float line = smoothstep(0.46, 0.5, max(g.x, g.y));
 	float checker = mod(floor(wp.x) + floor(wp.z), 2.0);
-	vec3 base = mix(vec3(0.46, 0.44, 0.39), vec3(0.39, 0.38, 0.34), checker);
+	vec3 base = mix(vec3(0.30, 0.32, 0.30), vec3(0.24, 0.27, 0.25), checker);
 	float r = length(wp.xz);
 	float ring = smoothstep(0.14, 0.05, abs(r - 7.0)) + smoothstep(0.10, 0.04, abs(r - 2.2));
 	vec3 col = mix(base, vec3(0.38, 0.36, 0.32), line * 0.7);
-	col = mix(col, vec3(0.16, 0.42, 0.52), clamp(ring, 0.0, 1.0) * 0.85);
+	col = mix(col, vec3(0.10, 0.85, 0.32), clamp(ring, 0.0, 1.0) * 0.55);
 	ALBEDO = col;
 	ROUGHNESS = 0.95;
 }
@@ -389,7 +416,8 @@ void fragment() {
 		var dir := Vector3(sin(a), 0, -cos(a))   # i=0 -> north (-Z)
 		var p := dir * 7.0
 		if i == 0:
-			_build_dummy(stage)
+			_cyl(stage, p + Vector3(0, 0.55, 0), 0.16, 1.1, wood_dark)
+			_box(stage, p + Vector3(0, 1.22, 0), Vector3(0.52, 0.34, 0.10), teal, false, -a)
 		else:
 			_cyl(stage, p + Vector3(0, 0.55, 0), 0.16, 1.1, wood_dark)
 			_box(stage, p + Vector3(0, 1.22, 0), Vector3(0.52, 0.34, 0.10),
@@ -402,6 +430,7 @@ void fragment() {
 		label.outline_size = 12
 		label.outline_modulate = Color(0.08, 0.10, 0.12)
 		label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		label.visible = false
 		label.position = p + Vector3(0, 2.45 if i == 0 else 1.75, 0)
 		stage.add_child(label)
 
@@ -779,9 +808,10 @@ func _spell_target() -> Dictionary:
 	var best_score := 1e9
 	var origin := player.global_position + Vector3(0, 1.25, 0)
 	var facing := _facing_dir()
-	var candidates: Array = [{"kind": "dummy", "body": null,
-		"point": DUMMY_POS + Vector3(0, 1.25, 0)}]
+	var candidates: Array = []
 	for e in enemies:
+		if not e.get("alive", true):
+			continue
 		candidates.append({"kind": "enemy", "body": e["body"],
 			"point": e["body"].global_position + Vector3(0, 1.1, 0),
 			"enemy": e})
@@ -880,15 +910,12 @@ func _update_spells(delta: float) -> void:
 		node.scale = Vector3.ONE * (1.0 + 0.18 * sin(sp["life"] * 26.0))
 		var hit_kind := ""
 		var hit_enemy := {}
-		if node.global_position.distance_to(DUMMY_POS + Vector3(0, 1.25, 0)) < 0.85:
-			hit_kind = "dummy"
-		else:
-			for e in enemies:
-				if node.global_position.distance_to(
-						e["body"].global_position + Vector3(0, 1.1, 0)) < 0.85:
-					hit_kind = "enemy"
-					hit_enemy = e
-					break
+		for e in enemies:
+			if e.get("alive", true) and node.global_position.distance_to(
+					e["body"].global_position + Vector3(0, 1.1, 0)) < 0.90:
+				hit_kind = "enemy"
+				hit_enemy = e
+				break
 		if hit_kind != "" or sp["life"] > 2.4 \
 				or node.global_position.y < 0.06:
 			_spell_impact(sp, node.global_position, hit_kind, hit_enemy)
@@ -971,18 +998,11 @@ func _spell_impact(sp: Dictionary, point: Vector3, kind: String,
 		dummy_pop.modulate.a = 1.0
 		sfx_hit_variant = (sfx_hit_variant + 1) % 3
 		_play_sfx("hit%d" % (sfx_hit_variant + 1), -9.0, 1.0)
-		if hud_dummy != null:
-			hud_dummy.text = "MAGIC HITS %d" % dummy_hits
+		pass
 	elif kind == "enemy" and not enemy.is_empty():
 		enemy_hits += 1
-		enemy["hit_t"] = 0.55
-		enemy["flash_t"] = 0.22
-		var body: CharacterBody3D = enemy["body"]
-		body.velocity.x += dir.x * float(sp["knock"]) * 2.2
-		body.velocity.z += dir.z * float(sp["knock"]) * 2.2
-		var eanim: AnimationPlayer = enemy["anim"]
-		if eanim != null and eanim.has_animation("Hit_Chest"):
-			eanim.play("Hit_Chest")
+		ink = minf(100.0, ink + 4.0)
+		_damage_enemy(enemy, 1, dir, float(sp["knock"]), true)
 	print("SPELL HIT ", sp["name"], " -> ", kind)
 
 func _update_dummy(delta: float) -> void:
@@ -1049,7 +1069,7 @@ func _build_player() -> void:
 	var wm := StandardMaterial3D.new()
 	wm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	wm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	wm.albedo_color = Color(0.45, 0.75, 1.0, 0.85)
+	wm.albedo_color = Color(0.30, 1.0, 0.50, 0.90)
 	wt.material = wm
 	ward_ring.mesh = wt
 	ward_ring.rotation.x = PI / 2.0
@@ -1063,7 +1083,7 @@ func _build_player() -> void:
 	var dm := StandardMaterial3D.new()
 	dm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	dm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	dm.albedo_color = Color(0.35, 0.65, 1.0, 0.22)
+	dm.albedo_color = Color(0.20, 0.95, 0.42, 0.22)
 	wd.material = dm
 	ward_disc.mesh = wd
 	ward_disc.rotation.x = PI / 2.0
@@ -1125,6 +1145,8 @@ func _prepare_animations() -> void:
 		"walk": ["walk", true],
 		"run": ["run", true],
 		"idle": ["idle", true],
+		"block": ["block", false],
+		"dash": ["dash", false],
 	}
 	for out_name in clips:
 		var src_name: String = clips[out_name][0]
@@ -1146,7 +1168,9 @@ func _prepare_animations() -> void:
 		anim.remove_animation_library(lib_name)
 	anim.add_animation_library("", lib)
 	for pair in [["idle", "walk"], ["walk", "idle"], ["walk", "run"],
-			["run", "walk"], ["idle", "run"], ["run", "idle"]]:
+			["run", "walk"], ["idle", "run"], ["run", "idle"],
+			["idle", "block"], ["block", "idle"], ["idle", "dash"],
+			["dash", "idle"], ["run", "dash"], ["walk", "dash"]]:
 		anim.set_blend_time(pair[0], pair[1], 0.28)
 
 func _make_idle(walk: Animation) -> Animation:
@@ -1179,143 +1203,363 @@ func _make_idle(walk: Animation) -> Animation:
 	return idle
 
 # ---------------------------------------------------------------- enemies
+# THE NINTH PAGE cast: skeleton page-guards + the devil Warden.
+# Uploaded models, de-glossed, Hero walk/idle/run retargeted onto
+# their Mixamo rigs (Director-style: real clips, chosen by state).
+# Combat grammar: approach -> telegraphed windup (lean back, red
+# ring, "!") -> strike -> recover. The windup is the player's
+# read: dash out, or WARD inside it for a perfect parry.
 func _build_enemies() -> void:
-	# Two Quaternius UAL mannequins as placeholder enemies. Tinted rust
-	# and slate so they read as hostiles against the hero; red ring at
-	# their feet. They approach, stop at arm's length, and face him.
-	var probe: Node3D = _load_glb(ENEMY_PATH)
-	if probe == null:
-		push_error("Enemy model failed to load: " + ENEMY_PATH)
-		return
-	probe.free()
-	var tints := [Color(0.72, 0.30, 0.20), Color(0.30, 0.36, 0.48)]
 	for i in ENEMY_SPAWNS.size():
-		var body := CharacterBody3D.new()
-		body.name = "DummyEnemy%d" % (i + 1)
-		body.position = ENEMY_SPAWNS[i]
-		body.floor_snap_length = 0.35
-		body.collision_layer = 2        # hero (mask 1) is not shoved by them
-		body.collision_mask = 1         # they collide with world + hero
-		var shape := CollisionShape3D.new()
-		var capsule := CapsuleShape3D.new()
-		capsule.radius = 0.32
-		capsule.height = 1.70
-		shape.shape = capsule
-		shape.position.y = 0.87
-		body.add_child(shape)
-		add_child(body)
-		var model: Node3D = _load_glb(ENEMY_PATH)
-		body.add_child(model)
-		var enemy_mats: Array = []
-		for mi in model.find_children("*", "MeshInstance3D", true, false):
-			var mesh_inst := mi as MeshInstance3D
-			for surf in mesh_inst.mesh.get_surface_count():
-				var m := StandardMaterial3D.new()
-				m.albedo_color = tints[i] if surf == 0 else tints[i].darkened(0.45)
-				m.roughness = 0.85
-				m.metallic = 0.0
-				m.emission_enabled = true
-				m.emission = Color(0.7, 0.5, 1.0)
-				m.emission_energy_multiplier = 0.0
-				mesh_inst.set_surface_override_material(surf, m)
-				enemy_mats.append(m)
-		var ring := MeshInstance3D.new()
-		var torus := TorusMesh.new()
-		torus.inner_radius = 0.42
-		torus.outer_radius = 0.52
-		torus.rings = 24
-		torus.ring_segments = 6
-		torus.material = mat("enemy_ring", Color(0.78, 0.16, 0.12))
-		ring.mesh = torus
-		ring.position.y = 0.04
-		body.add_child(ring)
-		var label := Label3D.new()
-		label.text = "DUMMY %d" % (i + 1)
-		label.font_size = 64
-		label.pixel_size = 0.0035
-		label.modulate = Color(1.0, 0.62, 0.50)
-		label.outline_size = 10
-		label.outline_modulate = Color(0.10, 0.05, 0.04)
-		label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-		label.position.y = 2.15
-		body.add_child(label)
-		var eanim := model.find_child("AnimationPlayer", true, false) as AnimationPlayer
-		if eanim != null:
-			for clip_name in ["Walk", "Idle"]:
-				if eanim.has_animation(clip_name):
-					var a: Animation = eanim.get_animation(clip_name)
-					a.loop_mode = Animation.LOOP_LINEAR
-					for t in a.get_track_count():
-						if a.track_get_type(t) == Animation.TYPE_POSITION_3D \
-								and String(a.track_get_path(t)).contains("root"):
-							var first: Vector3 = a.track_get_key_value(t, 0)
-							for k in a.track_get_key_count(t):
-								var v: Vector3 = a.track_get_key_value(t, k)
-								a.track_set_key_value(t, k, Vector3(first.x, v.y, first.z))
-			eanim.set_blend_time("Walk", "Idle", 0.25)
-			eanim.set_blend_time("Idle", "Walk", 0.25)
-			eanim.play("Walk")
-			eanim.seek(0.37 * i, true)  # de-sync the pair
-		enemies.append({"body": body, "anim": eanim,
-			"jitter": [0.92, 1.08][i], "arrived": false,
-			"hit_t": 0.0, "flash_t": 0.0, "mats": enemy_mats})
+		_spawn_enemy(ENEMY_SPAWNS[i], "skeleton", "PAGE GUARD")
 	print("ENEMIES spawned=", enemies.size())
+
+func _spawn_enemy(pos: Vector3, kind: String, label_text: String) -> Dictionary:
+	var body := CharacterBody3D.new()
+	body.name = "Enemy_" + kind
+	body.position = pos
+	body.floor_snap_length = 0.35
+	body.collision_layer = 2
+	body.collision_mask = 1
+	var shape := CollisionShape3D.new()
+	var capsule := CapsuleShape3D.new()
+	capsule.radius = 0.34 if kind == "skeleton" else 0.46
+	capsule.height = 1.70 if kind == "skeleton" else 2.15
+	shape.shape = capsule
+	shape.position.y = capsule.height * 0.5
+	body.add_child(shape)
+	add_child(body)
+	var pivot := Node3D.new()
+	body.add_child(pivot)
+	var model: Node3D = _load_glb(ENEMY_PATH if kind == "skeleton" else DEVIL_PATH)
+	var mscale := 2.05 if kind == "skeleton" else 2.75
+	model.scale = Vector3.ONE * mscale
+	pivot.add_child(model)
+	var enemy_mats: Array = []
+	for mi in model.find_children("*", "MeshInstance3D", true, false):
+		var mesh_inst := mi as MeshInstance3D
+		if mesh_inst.mesh == null:
+			continue
+		for surf in mesh_inst.mesh.get_surface_count():
+			var base: Material = mesh_inst.get_surface_override_material(surf)
+			if base == null:
+				base = mesh_inst.mesh.surface_get_material(surf)
+			var m: StandardMaterial3D = base.duplicate() if base is StandardMaterial3D else StandardMaterial3D.new()
+			m.metallic = 0.0
+			m.roughness = 0.92
+			m.emission_enabled = true
+			m.emission = Color(0.25, 1.0, 0.45)
+			m.emission_energy_multiplier = 0.0
+			mesh_inst.set_surface_override_material(surf, m)
+			enemy_mats.append(m)
+	var ring := MeshInstance3D.new()
+	var torus := TorusMesh.new()
+	torus.inner_radius = 0.46
+	torus.outer_radius = 0.56
+	torus.rings = 28
+	torus.ring_segments = 6
+	var ring_mat := StandardMaterial3D.new()
+	ring_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	ring_mat.albedo_color = Color(0.85, 0.20, 0.14)
+	torus.material = ring_mat
+	ring.mesh = torus
+	ring.position.y = 0.05
+	body.add_child(ring)
+	var mark_ring := MeshInstance3D.new()
+	var mt := TorusMesh.new()
+	mt.inner_radius = 0.60
+	mt.outer_radius = 0.68
+	mt.rings = 28
+	mt.ring_segments = 6
+	var mm := StandardMaterial3D.new()
+	mm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mm.albedo_color = Color(0.20, 1.0, 0.40)
+	mt.material = mm
+	mark_ring.mesh = mt
+	mark_ring.position.y = 0.09
+	mark_ring.visible = false
+	body.add_child(mark_ring)
+	var label := Label3D.new()
+	label.text = label_text
+	label.font_size = 56
+	label.pixel_size = 0.0032
+	label.modulate = Color(1.0, 0.78, 0.62)
+	label.outline_size = 10
+	label.outline_modulate = Color(0.08, 0.04, 0.03)
+	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	label.position.y = 2.35 if kind == "skeleton" else 2.95
+	body.add_child(label)
+	var bang := Label3D.new()
+	bang.text = "!"
+	bang.font_size = 160
+	bang.pixel_size = 0.004
+	bang.modulate = Color(1.0, 0.25, 0.18)
+	bang.outline_size = 16
+	bang.outline_modulate = Color(0.1, 0.02, 0.02)
+	bang.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	bang.position.y = 2.80 if kind == "skeleton" else 3.40
+	bang.visible = false
+	body.add_child(bang)
+	var eanim := model.find_child("AnimationPlayer", true, false) as AnimationPlayer
+	if eanim != null:
+		for clip_name in ["walk", "idle", "run"]:
+			if eanim.has_animation(clip_name):
+				var a: Animation = eanim.get_animation(clip_name)
+				a.loop_mode = Animation.LOOP_LINEAR
+				for t in a.get_track_count():
+					if a.track_get_type(t) == Animation.TYPE_POSITION_3D \
+							and String(a.track_get_path(t)).contains("Hips"):
+						var first: Vector3 = a.track_get_key_value(t, 0)
+						for k in a.track_get_key_count(t):
+							var v: Vector3 = a.track_get_key_value(t, k)
+							a.track_set_key_value(t, k, Vector3(first.x, v.y, first.z))
+		eanim.set_blend_time("walk", "idle", 0.25)
+		eanim.set_blend_time("idle", "walk", 0.25)
+		eanim.play("idle")
+	var e := {"body": body, "pivot": pivot, "anim": eanim, "kind": kind,
+		"hp": 4 if kind == "skeleton" else 16,
+		"max_hp": 4 if kind == "skeleton" else 16,
+		"alive": true, "state": "approach", "t": 0.0,
+		"jitter": randf_range(0.92, 1.10), "arrived": false,
+		"hit_t": 0.0, "flash_t": 0.0, "mark_t": 0.0, "root_t": 0.0,
+		"death_t": 0.0, "mats": enemy_mats, "ring_mat": ring_mat,
+		"mark_ring": mark_ring, "label": label, "bang": bang,
+		"label_text": label_text, "home": pos, "charge_cd": 3.0,
+		"phase": randf() * TAU}
+	enemies.append(e)
+	_refresh_enemy_label(e)
+	return e
+
+func _refresh_enemy_label(e: Dictionary) -> void:
+	var pips := ""
+	for i in int(e["max_hp"]):
+		pips += "●" if i < int(e["hp"]) else "○"
+	e["label"].text = e["label_text"] + "\n" + pips
+
+func _damage_enemy(e: Dictionary, dmg: int, dir: Vector3, knock: float,
+		mark: bool) -> void:
+	if not e.get("alive", false):
+		return
+	e["hp"] = int(e["hp"]) - dmg
+	e["flash_t"] = 0.22
+	if mark:
+		e["mark_t"] = 6.0
+		e["mark_ring"].visible = true
+	var body: CharacterBody3D = e["body"]
+	body.velocity.x += dir.x * knock * 1.6
+	body.velocity.z += dir.z * knock * 1.6
+	if int(e["hp"]) <= 0:
+		e["alive"] = false
+		e["state"] = "dead"
+		e["death_t"] = 0.0
+		e["bang"].visible = false
+		e["mark_ring"].visible = false
+		e["label"].visible = false
+		body.collision_layer = 0
+		body.collision_mask = 0
+		_play_sfx("magic_hit", -5.0, 0.55)
+		_banner("THE WARDEN FALLS" if e["kind"] == "devil" else "GUARD DOWN  ·  +15 VIGOUR")
+		if e["kind"] == "devil":
+			phase = 3
+			_banner("✦ THE NINTH PAGE IS YOURS ✦")
+		else:
+			hp = minf(100.0, hp + 15.0)
+	else:
+		e["hit_t"] = 0.38
+		if e["state"] == "windup" and dmg >= 3:
+			e["state"] = "recover"
+			e["t"] = 0.0
+			e["bang"].visible = false
+	_refresh_enemy_label(e)
+
+func _enemy_strike(e: Dictionary) -> void:
+	var body: CharacterBody3D = e["body"]
+	var to_hero := player.global_position - body.global_position
+	to_hero.y = 0.0
+	var dist := to_hero.length()
+	var facing := Vector3(sin(body.rotation.y), 0, cos(body.rotation.y))
+	if dist > 2.75 or facing.dot(to_hero.normalized()) < 0.35:
+		return  # whiffed: the read paid off
+	var dmg := 12.0 if e["kind"] == "skeleton" else 20.0
+	if state == "dash":
+		_banner("SLIPPED IT")
+		return
+	if state == "parry" and parry_t < 0.40:
+		# perfect ward: the tome drinks the blow
+		ink = minf(100.0, ink + 30.0)
+		e["state"] = "stagger"
+		e["t"] = 0.0
+		e["bang"].visible = false
+		slowmo_until = Time.get_ticks_msec() + 260
+		Engine.time_scale = 0.32
+		_banner("PERFECT WARD  ·  +30 INK")
+		_play_sfx("parry", -6.0, 1.3)
+		return
+	if state == "parry":
+		dmg *= 0.25
+	_hurt_player(dmg, body.global_position)
+
+func _hurt_player(dmg: float, from_pos: Vector3) -> void:
+	hp -= dmg
+	hurt_flash_t = 0.35
+	var away := player.global_position - from_pos
+	away.y = 0.0
+	player.velocity += away.normalized() * 3.2
+	_play_sfx("hit1", -7.0, 0.7)
+	if hp <= 0.0:
+		hp = 100.0
+		ink = maxf(ink, 50.0)
+		player.global_position = Vector3(0, 0.05, 6.0)
+		player.velocity = Vector3.ZERO
+		_banner("THE TOME PULLS YOU BACK…")
+		for e in enemies:
+			if e["alive"]:
+				e["body"].global_position = e["home"]
+				e["state"] = "approach"
 
 func _update_enemies(delta: float) -> void:
 	if not enemies_active or player == null:
 		return
 	for e in enemies:
 		var body: CharacterBody3D = e["body"]
+		var pivot: Node3D = e["pivot"]
 		if float(e.get("flash_t", 0.0)) > 0.0:
 			e["flash_t"] = float(e["flash_t"]) - delta
-			var fe := clampf(float(e["flash_t"]) / 0.22, 0.0, 1.0) * 1.6
+			var fe := clampf(float(e["flash_t"]) / 0.22, 0.0, 1.0) * 1.5
 			for m in e.get("mats", []):
 				m.emission_energy_multiplier = fe
-		if float(e.get("hit_t", 0.0)) > 0.0:
-			# spell-struck: knockback slide + hit reaction, no approach
-			e["hit_t"] = float(e["hit_t"]) - delta
-			var hv := body.velocity
-			hv.x = move_toward(hv.x, 0.0, 7.0 * delta)
-			hv.z = move_toward(hv.z, 0.0, 7.0 * delta)
-			hv.y = -0.5 if body.is_on_floor() else hv.y - GRAVITY * delta
-			body.velocity = hv
-			body.move_and_slide()
+		if not e["alive"]:
+			# death: topple, settle, sink — corpses stay a beat
+			e["death_t"] = float(e["death_t"]) + delta
+			var dt: float = e["death_t"]
+			pivot.rotation.x = -minf(dt / 0.55, 1.0) * PI * 0.48
+			if dt > 2.2:
+				body.position.y -= delta * 0.35
+			if dt > 4.0:
+				body.visible = false
 			continue
+		if float(e["mark_t"]) > 0.0:
+			e["mark_t"] = float(e["mark_t"]) - delta
+			e["mark_ring"].rotation.y += delta * 2.4
+			if float(e["mark_t"]) <= 0.0:
+				e["mark_ring"].visible = false
+		e["charge_cd"] = maxf(0.0, float(e["charge_cd"]) - delta)
 		var to_hero := player.global_position - body.global_position
 		to_hero.y = 0.0
 		var dist := to_hero.length()
 		var dir := to_hero / dist if dist > 0.01 else Vector3.ZERO
-		for other in enemies:
-			if other == e:
-				continue
-			var away: Vector3 = body.global_position - other["body"].global_position
-			away.y = 0.0
-			var d := away.length()
-			if d > 0.01 and d < ENEMY_SEPARATION:
-				dir += (away / d) * (1.0 - d / ENEMY_SEPARATION) * 0.9
-		var arrived: bool = dist <= ENEMY_STOP_DIST
-		e["arrived"] = arrived
+		e["t"] = float(e["t"]) + delta
 		var vel := body.velocity
-		if arrived:
-			vel.x = move_toward(vel.x, 0.0, 10.0 * delta)
-			vel.z = move_toward(vel.z, 0.0, 10.0 * delta)
-		else:
-			var wish: Vector3 = dir.normalized() * ENEMY_SPEED * float(e["jitter"])
-			vel.x = move_toward(vel.x, wish.x, 6.0 * delta)
-			vel.z = move_toward(vel.z, wish.z, 6.0 * delta)
+		var want_anim := "idle"
+		var speed := ENEMY_SPEED * float(e["jitter"])
+		if e["kind"] == "devil" and int(e["hp"]) <= 8:
+			speed *= 1.35  # enrage: the warden stops being patient
+		match e["state"]:
+			"approach":
+				pivot.rotation.x = lerpf(pivot.rotation.x, 0.06, delta * 6.0)
+				if dist > ENEMY_STOP_DIST:
+					var wish := dir
+					for other in enemies:
+						if other == e or not other["alive"]:
+							continue
+						var away: Vector3 = body.global_position - other["body"].global_position
+						away.y = 0.0
+						var d := away.length()
+						if d > 0.01 and d < ENEMY_SEPARATION:
+							wish += (away / d) * (1.0 - d / ENEMY_SEPARATION) * 0.9
+					vel.x = move_toward(vel.x, wish.normalized().x * speed, 6.0 * delta)
+					vel.z = move_toward(vel.z, wish.normalized().z * speed, 6.0 * delta)
+					want_anim = "walk"
+					if e["kind"] == "devil" and dist > 5.0 and dist < 10.0 \
+							and float(e["charge_cd"]) <= 0.0:
+						e["state"] = "charge_windup"
+						e["t"] = 0.0
+						e["bang"].visible = true
+				else:
+					vel.x = move_toward(vel.x, 0.0, 10.0 * delta)
+					vel.z = move_toward(vel.z, 0.0, 10.0 * delta)
+					e["state"] = "windup"
+					e["t"] = 0.0
+					e["bang"].visible = true
+					_play_sfx("cast2", -16.0, 0.55)
+			"windup":
+				# anticipation: lean back, ring flares — the read
+				var wt := 0.62 if e["kind"] == "skeleton" else 0.50
+				pivot.rotation.x = lerpf(pivot.rotation.x, -0.30, delta * 7.0)
+				e["ring_mat"].albedo_color = Color(1.0, 0.25, 0.15) \
+					.lerp(Color(1.0, 0.75, 0.2), clampf(float(e["t"]) / wt, 0.0, 1.0))
+				vel.x = move_toward(vel.x, 0.0, 12.0 * delta)
+				vel.z = move_toward(vel.z, 0.0, 12.0 * delta)
+				if float(e["t"]) >= wt:
+					e["state"] = "strike"
+					e["t"] = 0.0
+					e["bang"].visible = false
+					pivot.rotation.x = 0.42
+					vel.x = dir.x * 3.4
+					vel.z = dir.z * 3.4
+					_enemy_strike(e)
+					_play_sfx("swing", -13.0, 0.8)
+			"strike":
+				vel.x = move_toward(vel.x, 0.0, 9.0 * delta)
+				vel.z = move_toward(vel.z, 0.0, 9.0 * delta)
+				if float(e["t"]) > 0.34:
+					e["state"] = "recover"
+					e["t"] = 0.0
+					e["ring_mat"].albedo_color = Color(0.85, 0.20, 0.14)
+			"recover", "stagger":
+				pivot.rotation.x = lerpf(pivot.rotation.x, 0.0, delta * 5.0)
+				vel.x = move_toward(vel.x, 0.0, 10.0 * delta)
+				vel.z = move_toward(vel.z, 0.0, 10.0 * delta)
+				var rt := 0.85 if e["state"] == "recover" else 1.35
+				if float(e["t"]) > rt:
+					e["state"] = "approach"
+					e["t"] = 0.0
+			"charge_windup":
+				pivot.rotation.x = lerpf(pivot.rotation.x, -0.38, delta * 7.0)
+				vel.x = move_toward(vel.x, 0.0, 12.0 * delta)
+				vel.z = move_toward(vel.z, 0.0, 12.0 * delta)
+				if float(e["t"]) > 0.70:
+					e["state"] = "charging"
+					e["t"] = 0.0
+					e["bang"].visible = false
+					e["charge_dir"] = dir
+			"charging":
+				var cd: Vector3 = e.get("charge_dir", dir)
+				vel.x = cd.x * 6.4
+				vel.z = cd.z * 6.4
+				want_anim = "run"
+				pivot.rotation.x = 0.30
+				if dist < 2.1:
+					_enemy_strike(e)
+					e["state"] = "recover"
+					e["t"] = 0.0
+					e["charge_cd"] = 4.5
+				elif float(e["t"]) > 1.15:
+					e["state"] = "recover"
+					e["t"] = 0.0
+					e["charge_cd"] = 4.5
+		if float(e["root_t"]) > 0.0:
+			e["root_t"] = float(e["root_t"]) - delta
+			vel.x = 0.0
+			vel.z = 0.0
+			want_anim = "idle"
+		if float(e["hit_t"]) > 0.0:
+			e["hit_t"] = float(e["hit_t"]) - delta
+			vel.x = move_toward(vel.x, 0.0, 7.0 * delta)
+			vel.z = move_toward(vel.z, 0.0, 7.0 * delta)
 		vel.y = -0.5 if body.is_on_floor() else vel.y - GRAVITY * delta
 		body.velocity = vel
 		body.move_and_slide()
-		if dist > 0.01:
+		e["arrived"] = dist <= ENEMY_STOP_DIST + 0.3
+		if dist > 0.01 and e["state"] in ["approach", "windup", "charge_windup"]:
 			var target_yaw := atan2(dir.x, dir.z)
 			body.rotation.y = lerp_angle(body.rotation.y, target_yaw,
 				1.0 - exp(-6.0 * delta))
 		var eanim: AnimationPlayer = e["anim"]
-		if eanim != null:
-			var want := "Idle" if arrived else "Walk"
-			if eanim.current_animation != want:
-				eanim.play(want)
-			eanim.speed_scale = 1.0 if arrived else 0.95 * e["jitter"]
+		if eanim != null and eanim.has_animation(want_anim):
+			if eanim.current_animation != want_anim:
+				eanim.play(want_anim)
+			eanim.speed_scale = 0.95 * float(e["jitter"]) if want_anim == "walk" else 1.0
 
 # ---------------------------------------------------------------- camera
 func _build_camera() -> void:
@@ -1357,7 +1601,7 @@ func _build_hud() -> void:
 	add_child(layer)
 
 	var title := Label.new()
-	title.text = "CLOTH PROTOTYPE"
+	title.text = "THE NINTH PAGE"
 	title.position = Vector2(18, 12)
 	title.add_theme_font_size_override("font_size", 26)
 	title.add_theme_color_override("font_color", Color(1, 0.96, 0.88))
@@ -1377,8 +1621,8 @@ func _build_hud() -> void:
 	layer.add_child(hud_state)
 
 	hud_dummy = Label.new()
-	hud_dummy.text = "MAGIC HITS 0"
-	hud_dummy.position = Vector2(18, 74)
+	hud_dummy.text = "PAGES  ○ ○ ○"
+	hud_dummy.position = Vector2(18, 114)
 	hud_dummy.add_theme_font_size_override("font_size", 18)
 	hud_dummy.add_theme_color_override("font_color", Color(1.0, 0.82, 0.52))
 	hud_dummy.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.8))
@@ -1386,6 +1630,55 @@ func _build_hud() -> void:
 	hud_dummy.add_theme_constant_override("shadow_offset_y", 2)
 	layer.add_child(hud_dummy)
 
+	hud_objective = Label.new()
+	hud_objective.text = "Recover the 3 torn pages"
+	hud_objective.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	hud_objective.position = Vector2(-300, 14)
+	hud_objective.size = Vector2(600, 34)
+	hud_objective.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hud_objective.add_theme_font_size_override("font_size", 23)
+	hud_objective.add_theme_color_override("font_color", Color(0.75, 1.0, 0.82))
+	hud_objective.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.85))
+	hud_objective.add_theme_constant_override("shadow_offset_x", 2)
+	hud_objective.add_theme_constant_override("shadow_offset_y", 2)
+	layer.add_child(hud_objective)
+	hud_banner = Label.new()
+	hud_banner.text = ""
+	hud_banner.set_anchors_preset(Control.PRESET_CENTER)
+	hud_banner.position = Vector2(-400, -150)
+	hud_banner.size = Vector2(800, 60)
+	hud_banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hud_banner.add_theme_font_size_override("font_size", 38)
+	hud_banner.add_theme_color_override("font_color", Color(0.55, 1.0, 0.68))
+	hud_banner.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.9))
+	hud_banner.add_theme_constant_override("shadow_offset_x", 3)
+	hud_banner.add_theme_constant_override("shadow_offset_y", 3)
+	layer.add_child(hud_banner)
+	hud_hp = ProgressBar.new()
+	hud_hp.min_value = 0
+	hud_hp.max_value = 100
+	hud_hp.value = 100
+	hud_hp.show_percentage = false
+	hud_hp.position = Vector2(18, 80)
+	hud_hp.size = Vector2(230, 14)
+	hud_hp.add_theme_stylebox_override("background", _panel_style(Color(0.05, 0.08, 0.07, 0.75), 7))
+	hud_hp.add_theme_stylebox_override("fill", _panel_style(Color(0.72, 0.20, 0.16, 0.95), 7))
+	layer.add_child(hud_hp)
+	hud_ink = ProgressBar.new()
+	hud_ink.min_value = 0
+	hud_ink.max_value = 100
+	hud_ink.value = 70
+	hud_ink.show_percentage = false
+	hud_ink.position = Vector2(18, 98)
+	hud_ink.size = Vector2(230, 10)
+	hud_ink.add_theme_stylebox_override("background", _panel_style(Color(0.05, 0.08, 0.07, 0.75), 5))
+	hud_ink.add_theme_stylebox_override("fill", _panel_style(Color(0.16, 0.95, 0.38, 0.95), 5))
+	layer.add_child(hud_ink)
+	hud_flash = ColorRect.new()
+	hud_flash.color = Color(0.85, 0.12, 0.08, 0.0)
+	hud_flash.set_anchors_preset(Control.PRESET_FULL_RECT)
+	hud_flash.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(hud_flash)
 	hud_dir = Label.new()
 	hud_dir.text = "-"
 	hud_dir.set_anchors_preset(Control.PRESET_TOP_RIGHT)
@@ -1397,10 +1690,10 @@ func _build_hud() -> void:
 	layer.add_child(hud_dir)
 
 	var hint := Label.new()
-	hint.text = "Stick: push = walk, full push = run  ·  ATK / J = Verdant Bolt"
+	hint.text = "Tap ATK = Verdant Bolt (marks)  ·  Hold ATK = Bloom Burst  ·  WARD the !  ·  Space = Dash"
 	hint.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
-	hint.position = Vector2(-330, -40)
-	hint.size = Vector2(660, 30)
+	hint.position = Vector2(-430, -40)
+	hint.size = Vector2(860, 30)
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hint.add_theme_font_size_override("font_size", 17)
 	hint.add_theme_color_override("font_color", Color(1, 1, 1, 0.92))
@@ -1443,7 +1736,7 @@ func _build_hud() -> void:
 	layer.add_child(atk_btn)
 
 	block_btn = Button.new()
-	block_btn.text = "PARRY"
+	block_btn.text = "WARD"
 	block_btn.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
 	block_btn.position = Vector2(-136, -258)
 	block_btn.size = Vector2(92, 92)
@@ -1654,28 +1947,39 @@ func _facing_dir() -> Vector3:
 	return Vector3(sin(player.rotation.y), 0, cos(player.rotation.y))
 
 func _attack_down() -> void:
-	if not MAGIC_ENABLED:
-		return
-	if atk_held:
+	if not MAGIC_ENABLED or atk_held:
 		return
 	atk_held = true
-	# No heavy / no long-press: the press itself casts. Holding the
-	# button afterwards does nothing -- a fresh press is the next combo.
-	_request_attack()
+	# Charge grammar: press gathers ink in the tome (anticipation),
+	# release decides -- tap = Verdant Bolt, hold = Bloom Burst.
+	if attack_seg > 0 or state in ["parry", "dash"]:
+		queued_seg = 1
+		return
+	charging = true
+	charge_t = 0.0
 
 func _attack_up() -> void:
 	atk_held = false
-
-func _request_attack() -> void:
-	# One basic magical attack, planted facing-forward. The stick is
-	# never read here: walk/run belongs to the movement stick alone.
-	if attack_seg > 0:
-		attack_queued = true  # exactly one more cast
+	if not charging:
 		return
-	_start_cast()
+	charging = false
+	var seg := 2 if charge_t >= 0.45 else 1
+	_request_attack(seg)
 
-func _start_cast() -> void:
-	attack_seg = 1
+func _request_attack(seg: int = 1) -> void:
+	var cost := 30.0 if seg == 2 else 8.0
+	if ink < cost:
+		_banner("NOT ENOUGH INK")
+		_play_sfx("cast2", -12.0, 0.6)
+		return
+	ink -= cost
+	if attack_seg > 0:
+		queued_seg = seg
+		return
+	_start_cast(seg)
+
+func _start_cast(seg: int = 1) -> void:
+	attack_seg = seg
 	attack_t = 0.0
 	cast_done = [false, false, false]
 	attack_dir = _facing_dir()
@@ -1683,9 +1987,54 @@ func _start_cast() -> void:
 	anim.play("idle", 0.18)
 	anim_scale = 1.0
 
+func _cast_bloom() -> void:
+	# Bloom Burst: detonates Verdant Marks at range, roots the rest
+	# up close. The payoff half of the magic system.
+	spells_cast += 1
+	_play_sfx("cast2", -6.0, 0.85)
+	var origin := player.global_position
+	var ring := MeshInstance3D.new()
+	var torus := TorusMesh.new()
+	torus.inner_radius = 0.85
+	torus.outer_radius = 1.0
+	torus.rings = 40
+	torus.ring_segments = 6
+	var rm := StandardMaterial3D.new()
+	rm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	rm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	rm.albedo_color = Color(0.25, 1.0, 0.45, 0.85)
+	torus.material = rm
+	ring.mesh = torus
+	add_child(ring)
+	ring.global_position = origin + Vector3(0, 0.35, 0)
+	spell_effects.append({"node": ring, "ring": ring, "mat": rm,
+		"t": 0.0, "life": 0.55, "max_scale": 4.2})
+	var hit_any := false
+	for e in enemies:
+		if not e["alive"]:
+			continue
+		var to: Vector3 = e["body"].global_position - origin
+		to.y = 0.0
+		var d := to.length()
+		var marked: bool = float(e["mark_t"]) > 0.0
+		if marked and d < 9.0:
+			e["mark_t"] = 0.0
+			e["mark_ring"].visible = false
+			e["root_t"] = 2.0
+			_damage_enemy(e, 3, to.normalized(), 2.6, false)
+			hit_any = true
+		elif d < 3.6:
+			e["root_t"] = 1.4
+			_damage_enemy(e, 1, to.normalized(), 3.2, false)
+			hit_any = true
+	if hit_any:
+		_banner("BLOOM BURST")
+		_play_sfx("magic_hit", -6.0, 0.8)
+
 func _end_attack() -> void:
 	attack_seg = 0
 	attack_queued = false
+	queued_seg = 0
 	state = "idle"
 	anim.play("idle", 0.18)
 	anim_scale = 1.0
@@ -1716,7 +2065,7 @@ func _start_parry() -> void:
 	parry_t = 0.0
 	parry_count += 1
 	state = "parry"
-	anim.play("block", 0.08)
+	anim.play("block" if anim.has_animation("block") else "idle", 0.08)
 	anim.seek(0.0, true)
 	anim_scale = PARRY_SPEED
 	get_tree().create_timer(0.16).timeout.connect(
@@ -1736,7 +2085,7 @@ func _press_dash() -> void:
 	state = "dash"
 	dash_t = 0.0
 	player.rotation.y = atan2(dash_dir.x, dash_dir.z) - MODEL_YAW_OFFSET
-	anim.play("dash", 0.06)
+	anim.play("dash" if anim.has_animation("dash") else "run", 0.06)
 	anim.seek(0.0, true)
 	anim_scale = DASH_SPEED
 	_play_sfx("swing", -16.0, 0.72)
@@ -1762,6 +2111,22 @@ func _process(delta: float) -> void:
 		anim.advance(delta * anim_scale)
 	_update_cast_pose()
 	_update_cloak(delta)
+	for pg in pages:
+		if not pg["taken"]:
+			pg["t"] = float(pg["t"]) + delta
+			pg["node"].position.y = pg["base_y"] + 0.12 * sin(float(pg["t"]) * 2.2)
+			pg["node"].rotation.y += delta * 1.6
+	if slowmo_until > 0 and Time.get_ticks_msec() > slowmo_until:
+		slowmo_until = 0
+		Engine.time_scale = 1.0
+	if banner_t > 0.0:
+		banner_t -= delta
+		if banner_t <= 0.0 and hud_banner != null:
+			hud_banner.text = ""
+	if hurt_flash_t > 0.0:
+		hurt_flash_t -= delta
+	if hud_flash != null:
+		hud_flash.color.a = clampf(hurt_flash_t / 0.35, 0.0, 1.0) * 0.32
 	_update_dummy(delta)
 	_update_spells(delta)
 	if ward_node != null:
@@ -1773,11 +2138,12 @@ func _process(delta: float) -> void:
 			var ws := 1.0 + 0.06 * sin(Time.get_ticks_msec() * 0.02)
 			ward_node.scale = Vector3(ws, ws, ws)
 	if tome_glow != null:
-		var casting := attack_seg > 0 or state == "parry"
+		var casting := attack_seg > 0 or state == "parry" or charging
 		tome_glow.visible = casting
 		if casting:
 			tome_glow.global_position = _tome_hand_pos() + Vector3(0, 0.10, 0)
-			var gp := 1.0 + 0.35 * sin(Time.get_ticks_msec() * 0.018)
+			var gp := 1.0 + 0.35 * sin(Time.get_ticks_msec() * 0.018) \
+				+ (minf(charge_t, 1.0) * 1.6 if charging else 0.0)
 			tome_glow.scale = Vector3(gp, gp, gp)
 			tome_light.global_position = tome_glow.global_position
 			tome_light.light_energy = 1.5
@@ -1835,7 +2201,14 @@ func _update_cloak(delta: float) -> void:
 
 # ---------------------------------------------------------------- movement
 func _physics_process(delta: float) -> void:
+	_update_game(delta)
 	_update_enemies(delta)
+	if charging:
+		charge_t += delta
+		if charge_t > 1.25:
+			charging = false
+			atk_held = false
+			_request_attack(2)
 	if not test_mode:
 		if Input.is_physical_key_pressed(KEY_Q):
 			cam_yaw += 1.9 * delta
@@ -1892,9 +2265,10 @@ func _physics_process(delta: float) -> void:
 			anim_scale = 1.0
 			if parry_queued:
 				_start_parry()
-			elif attack_queued:
-				attack_queued = false
-				_start_cast()
+			elif queued_seg > 0:
+				var qs2 := queued_seg
+				queued_seg = 0
+				_start_cast(qs2)
 			else:
 				anim.play("idle")
 		_update_camera(delta)
@@ -1904,10 +2278,12 @@ func _physics_process(delta: float) -> void:
 	# --- combat states own movement while active ---
 	if attack_seg > 0:
 		attack_t += delta
-		attack_seg = 1  # one basic spell
 		if not cast_done[0] and attack_t >= CAST_AT:
 			cast_done[0] = true
-			_cast_spell(1)
+			if attack_seg == 2:
+				_cast_bloom()
+			else:
+				_cast_spell(1)
 		# planted: eases to a stop, no stick steering while casting
 		var vel := player.velocity
 		var hv := Vector2(vel.x, vel.z).move_toward(Vector2.ZERO, 10.0 * delta)
@@ -1917,9 +2293,10 @@ func _physics_process(delta: float) -> void:
 		player.velocity = vel
 		player.move_and_slide()
 		if attack_t >= CAST_LEN:
-			if attack_queued:
-				attack_queued = false
-				_start_cast()
+			if queued_seg > 0:
+				var qs := queued_seg
+				queued_seg = 0
+				_start_cast(qs)
 			else:
 				_end_attack()
 		_update_camera(delta)
@@ -1953,6 +2330,8 @@ func _physics_process(delta: float) -> void:
 
 	# --- locomotion: stick depth walks, full push runs ---
 	var target_speed := 0.0
+	if charging:
+		want_run = false
 	var new_state := "idle"
 	if wish != Vector3.ZERO:
 		if want_run:
@@ -1960,7 +2339,7 @@ func _physics_process(delta: float) -> void:
 			new_state = "run"
 		else:
 			# walk speed grows with push depth up to the run boundary
-			target_speed = WALK_SPEED * clampf(0.45 + 0.75 * mag, 0.55, 1.0)
+			target_speed = WALK_SPEED * clampf(0.45 + 0.75 * mag, 0.55, 1.0) * (0.45 if charging else 1.0)
 			new_state = "walk"
 
 	# Eased velocity: gentle launch, firmer settle, curved turns --
@@ -2009,12 +2388,26 @@ func _physics_process(delta: float) -> void:
 func _update_hud() -> void:
 	var label := state.to_upper()
 	if state == "parry":
-		label = "PARRY"
+		label = "WARD"
 	if state == "cast" and attack_seg > 0:
 		label = "CAST · %s" % SPELLS[attack_seg - 1]["name"]
 	var show_dir := cur_dir_name if state in ["walk", "run", "dash"] else "-"
+	if charging:
+		label = "GATHERING…" if charge_t < 0.45 else "BLOOM READY"
 	hud_state.text = label + ("  ·  " + show_dir if show_dir != "-" else "")
 	hud_dir.text = show_dir
+	if hud_hp != null:
+		hud_hp.value = hp
+		hud_ink.value = ink
+	var pips := ""
+	for i in 3:
+		pips += ("● " if i < pages_got else "○ ")
+	hud_dummy.text = "PAGES  " + pips
+	if hud_objective != null:
+		hud_objective.text = ["Recover the 3 torn pages",
+			"Return the pages to the shrine",
+			"Face the Warden",
+			"✦ The Ninth Page is yours ✦"][phase]
 
 func _set_state(new_state: String, speed: float) -> void:
 	if anim == null:
@@ -2030,6 +2423,164 @@ func _set_state(new_state: String, speed: float) -> void:
 		_:
 			anim_scale = 1.0
 
+
+# ---------------------------------------------------------------- THE NINTH PAGE
+# Lead design (Iggy, 2026-12-16): a dusk shrine-garden action slice.
+# Story: the tome's ninth page was torn out and scattered; its
+# guards woke. Recover 3 pages, return them to Guanyin's shrine,
+# face the devil Warden who stole the ending.
+# Magic system: Bolt marks, Bloom detonates marks + roots, Ward
+# parries feed Ink, Ink is the one resource. Every enemy attack
+# is telegraphed; every player verb answers a telegraph.
+func _banner(text: String) -> void:
+	banner_t = 2.4
+	if hud_banner != null:
+		hud_banner.text = text
+	print("BANNER ", text)
+
+func _build_ninth_set() -> void:
+	var stage := get_node("Stage") as Node3D
+	var stone_dark := mat("stone_dark", Color(0.30, 0.31, 0.34))
+	var cream := mat("cream", Color(0.86, 0.80, 0.66))
+	# Guanyin shrine at the north arch: pedestal, statue, green braziers
+	_box(stage, Vector3(0, 0.35, -15.6), Vector3(3.4, 0.7, 2.2), stone_dark)
+	_box(stage, Vector3(0, 0.82, -15.6), Vector3(2.6, 0.25, 1.7), cream, false)
+	var statue: Node3D = _load_glb(STATUE_PATH)
+	if statue != null:
+		statue.scale = Vector3.ONE * 3.1
+		statue.position = Vector3(0, 0.95, -15.6)
+		stage.add_child(statue)
+	# shrine ring: return the pages here
+	var ring := MeshInstance3D.new()
+	var torus := TorusMesh.new()
+	torus.inner_radius = 1.55
+	torus.outer_radius = 1.72
+	torus.rings = 44
+	torus.ring_segments = 6
+	var rm := StandardMaterial3D.new()
+	rm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	rm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	rm.albedo_color = Color(0.25, 1.0, 0.45, 0.55)
+	torus.material = rm
+	ring.mesh = torus
+	ring.position = SHRINE_POS + Vector3(0, 0.06, 0)
+	stage.add_child(ring)
+	for bx in [-2.6, 2.6]:
+		_cyl(stage, Vector3(bx, 0.55, -13.8), 0.30, 1.1, stone_dark)
+		var flame := MeshInstance3D.new()
+		var fs := SphereMesh.new()
+		fs.radius = 0.30
+		fs.height = 0.72
+		var fm := StandardMaterial3D.new()
+		fm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		fm.albedo_color = Color(0.30, 1.0, 0.48)
+		fm.emission_enabled = true
+		fm.emission = Color(0.25, 1.0, 0.45)
+		fm.emission_energy_multiplier = 2.4
+		fs.material = fm
+		flame.mesh = fs
+		flame.position = Vector3(bx, 1.45, -13.8)
+		stage.add_child(flame)
+		var bl := OmniLight3D.new()
+		bl.light_color = Color(0.35, 1.0, 0.55)
+		bl.light_energy = 1.6
+		bl.omni_range = 7.0
+		bl.position = Vector3(bx, 1.7, -13.8)
+		stage.add_child(bl)
+	# the 3 torn pages on pedestals, guarded
+	for i in PAGE_SPOTS.size():
+		var spot: Vector3 = PAGE_SPOTS[i]
+		_cyl(stage, Vector3(spot.x, spot.y + 0.45, spot.z), 0.34, 0.9, stone_dark)
+		var page := Node3D.new()
+		page.position = Vector3(spot.x, spot.y + 1.35, spot.z)
+		stage.add_child(page)
+		var sheet := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = Vector3(0.52, 0.68, 0.03)
+		var pm := StandardMaterial3D.new()
+		pm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		pm.albedo_color = Color(0.96, 0.92, 0.76)
+		pm.emission_enabled = true
+		pm.emission = Color(0.55, 1.0, 0.62)
+		pm.emission_energy_multiplier = 0.85
+		bm.material = pm
+		sheet.mesh = bm
+		sheet.rotation.x = -0.35
+		page.add_child(sheet)
+		var pl := OmniLight3D.new()
+		pl.light_color = Color(0.45, 1.0, 0.60)
+		pl.light_energy = 1.1
+		pl.omni_range = 4.5
+		page.add_child(pl)
+		var lab := Label3D.new()
+		lab.text = "✦ TORN PAGE ✦"
+		lab.font_size = 64
+		lab.pixel_size = 0.0035
+		lab.modulate = Color(0.65, 1.0, 0.72)
+		lab.outline_size = 10
+		lab.outline_modulate = Color(0.03, 0.10, 0.05)
+		lab.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		lab.position.y = 1.05
+		page.add_child(lab)
+		pages.append({"node": page, "pos": spot, "taken": false,
+			"t": randf() * TAU, "base_y": spot.y + 1.35})
+
+func _update_game(delta: float) -> void:
+	if player == null:
+		return
+	ink = minf(100.0, ink + 5.0 * delta)
+	if phase == 0:
+		for pg in pages:
+			if pg["taken"]:
+				continue
+			var pp: Vector3 = pg["pos"]
+			var d := Vector2(player.global_position.x - pp.x,
+				player.global_position.z - pp.z).length()
+			if d < 1.55 and absf(player.global_position.y - pp.y) < 1.6:
+				pg["taken"] = true
+				pg["node"].visible = false
+				pages_got += 1
+				ink = minf(100.0, ink + 25.0)
+				_play_sfx("cast3", -6.0, 1.1)
+				_banner("PAGE RECOVERED  %d / 3" % pages_got)
+				if pages_got >= 3:
+					phase = 1
+					_banner("RETURN THE PAGES TO THE SHRINE")
+	elif phase == 1:
+		var d := Vector2(player.global_position.x - SHRINE_POS.x,
+			player.global_position.z - SHRINE_POS.z).length()
+		if d < 1.9:
+			phase = 2
+			boss = _spawn_enemy(Vector3(0, 0.05, -11.5), "devil", "THE WARDEN")
+			_banner("THE WARDEN WAKES")
+			_play_sfx("cast2", -5.0, 0.5)
+
+func _ninth_shot() -> void:
+	enemies_active = false
+	player.global_position = Vector3(0, 0.05, -4.5)
+	player.rotation.y = PI
+	cam_yaw = 0.0
+	cam_pitch = -0.30
+	_update_camera(1.0)
+	for f in 30:
+		await get_tree().physics_frame
+	await _shot("ninth_shrine")
+	_attack_down()
+	for f in 8:
+		await get_tree().physics_frame
+	_attack_up()
+	for f in 20:
+		await get_tree().physics_frame
+	await _shot("ninth_bolt")
+	player.global_position = Vector3(-8.5, 0.05, -3.5)
+	player.rotation.y = atan2(-0.7, -0.7)
+	cam_yaw = 0.6
+	_update_camera(1.0)
+	for f in 30:
+		await get_tree().physics_frame
+	await _shot("ninth_guard")
+	get_tree().quit(0)
+
 # ---------------------------------------------------------------- scripted test
 func _run_test() -> void:
 	enemies_active = false  # parked until the enemy segment
@@ -2041,10 +2592,10 @@ func _run_test() -> void:
 	# basic model + tome: tome present, no sword, idle/walk/run only
 	var anim_names := anim.get_animation_list()
 	var basic_ok: bool = tome_node != null and sword_node == null \
-		and anim_names.size() == 3 and "idle" in anim_names \
-		and "walk" in anim_names and "run" in anim_names \
-		and atk_btn.visible and not block_btn.visible \
-		and not dash_btn.visible
+		and "idle" in anim_names and "walk" in anim_names \
+		and "run" in anim_names and atk_btn.visible \
+		and block_btn.visible and dash_btn.visible \
+		and pages.size() == 3 and enemies.size() == 3
 	print("BASIC anims=", anim_names, " tome=", tome_node != null,
 		" sword=", sword_node != null,
 		" ", "OK" if basic_ok else "FAIL")
@@ -2149,13 +2700,17 @@ func _run_test() -> void:
 			" attack_seg=", attack_seg, " ", "OK" if sok else "FAIL")
 		if not sok:
 			fails += 1
-	# --- basic magic: ATK press casts ONE neon-green Verdant Bolt
-	# that hits the practice dummy; parry/dash stay inert.
+	# --- THE NINTH PAGE: tap = bolt marks, hold = bloom detonates
+	enemies_active = false
+	var guard: Dictionary = enemies[0]
+	guard["body"].global_position = Vector3(0, 0.05, -6.0)
+	guard["body"].velocity = Vector3.ZERO
 	player.global_position = Vector3(0, 0.05, -1.0)
 	player.velocity = Vector3.ZERO
-	player.rotation.y = PI  # face north, dummy at z=-7
+	player.rotation.y = PI
 	cam_yaw = 0.0
 	_update_camera(1.0)
+	ink = 100.0
 	for f in 10:
 		await get_tree().physics_frame
 	var atk_tp := atk_btn.get_global_rect().get_center()
@@ -2164,26 +2719,52 @@ func _run_test() -> void:
 	atk_touch.position = atk_tp
 	atk_touch.pressed = true
 	_input(atk_touch)
-	for f in 6:
+	for f in 5:
 		await get_tree().physics_frame
 	atk_touch.pressed = false
 	_input(atk_touch)
-	_press_dash()
-	test_block = true
-	for f in 90:
+	for f in 80:
 		await get_tree().physics_frame
-	test_block = false
-	var green: Color = SPELLS[0]["color"]
-	var magic_ok: bool = spells_cast == 1 and dummy_hits >= 1 \
-		and green.g > 0.9 and green.r < 0.4 and parry_count == 0 \
-		and state == "idle"
-	print("MAGIC casts=", spells_cast, " dummy_hits=", dummy_hits,
-		" color=", green, " state=", state,
-		" ", "OK" if magic_ok else "FAIL")
-	if not magic_ok:
+	var bolt_ok: bool = spells_cast == 1 and int(guard["hp"]) == 3 \
+		and float(guard["mark_t"]) > 0.0 and state == "idle"
+	print("BOLT casts=", spells_cast, " guard_hp=", guard["hp"],
+		" marked=", float(guard["mark_t"]) > 0.0, " ",
+		"OK" if bolt_ok else "FAIL")
+	if not bolt_ok:
 		fails += 1
-	# --- placeholder enemies: spawn NW/NE, approach, stop at arm's
-	# length facing the hero, walk clip while closing, idle on arrival
+	await _shot("ninth_bolt_hit")
+	# hold ATK past the charge threshold -> Bloom detonates the mark
+	atk_touch.pressed = true
+	_input(atk_touch)
+	for f in 40:
+		await get_tree().physics_frame
+	atk_touch.pressed = false
+	_input(atk_touch)
+	for f in 70:
+		await get_tree().physics_frame
+	var bloom_ok: bool = int(guard["hp"]) <= 0 and not guard["alive"]
+	print("BLOOM guard_hp=", guard["hp"], " alive=", guard["alive"],
+		" ", "OK" if bloom_ok else "FAIL")
+	if not bloom_ok:
+		fails += 1
+	# --- ward: perfect parry inside the telegraph
+	var guard2: Dictionary = enemies[1]
+	guard2["body"].global_position = player.global_position + Vector3(0, 0, -1.9)
+	guard2["body"].rotation.y = 0.0  # face hero (+Z)
+	hp = 100.0
+	ink = 10.0
+	_press_parry()
+	_enemy_strike(guard2)
+	var ward_ok: bool = hp == 100.0 and ink >= 40.0 \
+		and guard2["state"] == "stagger"
+	print("WARD hp=", hp, " ink=", ink, " enemy=", guard2["state"],
+		" ", "OK" if ward_ok else "FAIL")
+	if not ward_ok:
+		fails += 1
+	Engine.time_scale = 1.0
+	for f in 70:
+		await get_tree().physics_frame
+	# --- enemies approach + telegraph
 	player.global_position = Vector3(0, 0.05, 2.8)
 	player.velocity = Vector3.ZERO
 	player.rotation.y = PI
@@ -2191,61 +2772,64 @@ func _run_test() -> void:
 	cam_pitch = -0.32
 	test_input = Vector2.ZERO
 	for i in enemies.size():
-		enemies[i]["body"].global_position = ENEMY_SPAWNS[i]
-		enemies[i]["body"].velocity = Vector3.ZERO
+		if enemies[i]["alive"]:
+			enemies[i]["body"].global_position = ENEMY_SPAWNS[i]
+			enemies[i]["body"].velocity = Vector3.ZERO
+			enemies[i]["state"] = "approach"
 	enemies_active = true
-	var start_dists: Array = []
-	for e in enemies:
-		start_dists.append(e["body"].global_position.distance_to(player.global_position))
 	var walk_seen := false
-	for f in 60 * 14:
+	var windup_seen := false
+	for f in 60 * 16:
 		await get_tree().physics_frame
-		if f == 150:
-			await _shot("enemies_approach")
+		if f == 200:
+			await _shot("ninth_guards_approach")
 		for e in enemies:
-			if e["anim"] != null and e["anim"].current_animation == "Walk":
+			if e["alive"] and e["anim"] != null \
+					and e["anim"].current_animation == "walk":
 				walk_seen = true
-		if enemies.all(func(e): return e["arrived"]):
+			if e["alive"] and e["state"] == "windup":
+				windup_seen = true
+		if windup_seen and f > 300:
 			break
-	for f in 40:
-		await get_tree().physics_frame
-	await _shot("enemies_arrived")
-	var enemy_ok: bool = enemies.size() == 2 and walk_seen
-	var enemy_report := ""
-	for i in enemies.size():
-		var e = enemies[i]
-		var body: CharacterBody3D = e["body"]
-		var d := body.global_position.distance_to(player.global_position)
-		var facing := Vector3(sin(body.rotation.y), 0, cos(body.rotation.y))
-		var to_hero := (player.global_position - body.global_position)
-		to_hero.y = 0.0
-		var fdot := facing.dot(to_hero.normalized())
-		var idle_ok: bool = e["anim"] != null \
-			and e["anim"].current_animation == "Idle"
-		enemy_report += " [%d start=%.1f end=%.2f facing=%.2f idle=%s]" % \
-			[i, start_dists[i], d, fdot, idle_ok]
-		enemy_ok = enemy_ok and d < start_dists[i] - 5.0 \
-			and d >= ENEMY_STOP_DIST - 0.35 and d <= ENEMY_STOP_DIST + 0.45 \
-			and fdot > 0.9 and idle_ok
-	var pair_sep: float = enemies[0]["body"].global_position.distance_to(
-		enemies[1]["body"].global_position)
-	enemy_ok = enemy_ok and pair_sep > 0.8
-	print("ENEMIES", enemy_report, " pair_sep=", snappedf(pair_sep, 0.01),
-		" walk_seen=", walk_seen, " ", "OK" if enemy_ok else "FAIL")
+	await _shot("ninth_telegraph")
+	var enemy_ok: bool = walk_seen and windup_seen
+	print("ENEMIES walk=", walk_seen, " windup=", windup_seen, " ",
+		"OK" if enemy_ok else "FAIL")
 	if not enemy_ok:
 		fails += 1
 	enemies_active = false
-	for i in enemies.size():
-		enemies[i]["body"].global_position = ENEMY_SPAWNS[i]
+	# --- pages -> shrine -> warden -> victory
+	for pg in pages:
+		var pp: Vector3 = pg["pos"]
+		player.global_position = Vector3(pp.x, pp.y + 0.05, pp.z + 0.8)
+		player.velocity = Vector3.ZERO
+		for f in 12:
+			await get_tree().physics_frame
+	var pages_ok: bool = pages_got == 3 and phase == 1
+	print("PAGES got=", pages_got, " phase=", phase, " ",
+		"OK" if pages_ok else "FAIL")
+	if not pages_ok:
+		fails += 1
+	player.global_position = SHRINE_POS + Vector3(0, 0.05, 0)
+	for f in 12:
+		await get_tree().physics_frame
+	var boss_ok: bool = phase == 2 and not boss.is_empty() \
+		and boss["alive"]
+	print("BOSS phase=", phase, " spawned=", not boss.is_empty(),
+		" ", "OK" if boss_ok else "FAIL")
+	if not boss_ok:
+		fails += 1
+	await _shot("ninth_warden")
+	if boss_ok:
+		_damage_enemy(boss, 99, Vector3(0, 0, 1), 1.0, false)
+	var win_ok: bool = phase == 3
+	print("VICTORY phase=", phase, " ", "OK" if win_ok else "FAIL")
+	if not win_ok:
+		fails += 1
 	# let the dummy wobble settle upright
 	for f in 60:
 		await get_tree().physics_frame
-	var settle_ok: bool = dummy_tilt.length() < 0.05
-	print("DUMMY settle tilt=", snappedf(dummy_tilt.length(), 0.001),
-		" ", "OK" if settle_ok else "FAIL")
-	if not settle_ok:
-		fails += 1
-	await _shot("dummy_idle")
+	await _shot("ninth_final")
 	await _shot("final_idle")
 	print("TEST ", "PASS" if fails == 0 else "FAIL fails=%d" % fails)
 	get_tree().quit(0 if fails == 0 else 1)
