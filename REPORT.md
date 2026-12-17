@@ -788,3 +788,42 @@ verify PASS v2+v3 (JAVA_HOME=~/tools/jdk17).
 Flags: hitstop/shake/popup numbers first-touch proposals for his
 playtest; beacon alpha is a taste call; hint only in Verse I
 before page 1 by design.
+
+## v2.2.0 — original controller, Ward remap (2026-12-16 19:58 feedback)
+Johnathan: controls still stiff, maybe Godot's 3rd-person controller
+rather than an original movement system; Ward on K unreachable
+(hands off WASD/mouse), remap; anything prototype left hindering
+game/storytelling, change it.
+Diagnosis: it WAS our code on CharacterBody3D, but prototype
+leftovers were the stiffness: (1) movement snapped to 8 directions
+(cloth-prototype requirement) quantising stick angles to 45deg;
+(2) linear velocity ramps + sideways slide while facing caught up;
+(3) cast rooted him, ward full-stopped him; (4) Q/E camera-turn and
+J/Ctrl/K legacy keys from before mouse-look; (5) touch buttons +
+desktop hint cluttering both platforms.
+- Free analog camera-relative direction (compass label only reports
+  nearest sector). Velocity steering: exponential speed ease (fast
+  first step, soft arrival), velocity direction carves toward wish
+  at capped rate (13->7.5 rad/s by speed), reversals plant-pivot
+  (brake+steer harder). Facing turn rate scales with angle diff;
+  body banks into turns. Radial deadzone rescale stick/pad.
+- Cast mobile: stick steers at walk drift, facing tracks camera aim
+  until bolt leaves. Ward mobile: slow strafe, faces wish/aim.
+- Coyote 0.10s + jump buffer 0.12s; air momentum preserved.
+- Camera: over-shoulder offset 0.34, velocity lookahead, sprint
+  FOV 58->62. Touch buttons hidden on desktop until first touch
+  (hint hides then); CAM likewise.
+- REMAP: Ward RMB or F (K removed; RMB drag-orbit retired, MMB
+  fallback), Dash Q (Ctrl removed), J attack removed (LMB),
+  Q/E camera-turn removed. Title/hint/README updated.
+Verified: --test PASS incl. new CONTROL free_angle dot=1.0 (input
+22.5deg off-sector lands on input, not sector), CONTROL rmb_ward,
+LOCO sprint_frames=10 walk_speed=1.57 stop_frames=12, MOUSE_LOOK,
+full playthrough. Plate ninth_controls.png eyeballed (hero
+left-of-centre, no touch buttons on desktop, new hint). Web stamp
+20261216magic12 (self-heal loader kept), PCK 8,347,728 B chunked
+x6 reassembly byte-identical. APK build/TheNinthPage_v2.2.0.apk
+(code 31) debug-signed, apksigner verify PASS v2+v3.
+Flags: steering/bank/lookahead numbers first-touch proposals;
+shoulder offset is a taste call; RMB ward + LMB cast same hand --
+watch for accidental wards while clicking.

@@ -18,8 +18,10 @@ take the ninth page back from the Warden himself.
 - 3 pages deepen the Ink vessel; 6 pages teach Twin Bolt.
 
 ## Controls
-- **Desktop:** WASD move, Shift run, LMB tap/hold attack, RMB drag
-  camera, Space jump, Ctrl dash, K ward, P pause, M mute.
+- **Desktop:** WASD move (free analog direction), Shift run, mouse
+  look (click captures), LMB tap/hold attack, RMB or F ward, Q dash,
+  Space jump, P/Esc pause, M mute. Touch buttons appear only when
+  touch is used.
 - **Android/touch:** left stick (push = walk, full push = run),
   right-thumb drag camera, ATK/WARD/DASH/JUMP buttons.
 - **Gamepad:** left stick move, right stick camera, X attack,

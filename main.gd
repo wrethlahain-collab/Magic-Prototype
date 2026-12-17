@@ -1,7 +1,9 @@
 extends Node3D
-## Cloth Prototype — 3rd-person controller, 8-directional movement, Android-first.
-## Left thumb / WASD moves (snapped to 8 directions, camera-relative);
-## stick push depth walks, full push runs. Right thumb drag orbits camera.
+## THE NINTH PAGE — original 3rd-person controller (v2.2.0).
+## Free analog camera-relative movement (no 8-direction snap: that was
+## a cloth-prototype leftover and read as stiffness), velocity steering
+## that carves turns, bank into turns, coyote/buffered jump, mobile
+## cast/ward. Desktop: LMB cast, RMB/F ward, Q dash, Shift run.
 ## BASIC RESTART (Johnathan 2026-12-16 16:50): basic capeless model
 ## + walk/run animations only, judged "perfect". v0.9.1 (16:58): ONE
 ## addition -- tome open in his left hand just above the waist, baked
@@ -89,6 +91,12 @@ var dash_t := 0.0
 var dash_dir := Vector3.FORWARD
 var dash_cd := 0.0
 var block_btn_held := false
+var ward_mouse_held := false   # RMB ward (K was unreachable, 2026-12-16)
+var touch_seen := false        # touch buttons appear only for touch play
+var hint_label: Label
+var lean_roll := 0.0           # bank into turns (visual, model pivot)
+var coyote_t := 0.0
+var jump_buffer_t := 0.0
 var prev_block_held := false
 var parry_t := 0.0
 var parry_queued := false           # pressed mid-swing/dash: fires at recovery
@@ -1912,6 +1920,7 @@ func _build_camera() -> void:
 	cam_arm = SpringArm3D.new()
 	cam_arm.spring_length = cam_dist
 	cam_arm.margin = 0.25
+	cam_arm.position.x = 0.34  # over-shoulder: hero left of centre, aim clear
 	cam_rig.add_child(cam_arm)
 	camera = Camera3D.new()
 	camera.fov = 58.0
@@ -1921,11 +1930,20 @@ func _build_camera() -> void:
 	_update_camera(1.0)
 
 func _update_camera(delta: float) -> void:
-	var target := player.global_position + Vector3(0, 1.55, 0)
-	var k := 1.0 - exp(-14.0 * delta) if delta < 1.0 else 1.0
+	# lookahead: the rig leans where he is going, so turns open up
+	# instead of the camera dragging behind his heels (stiffness).
+	var hv := Vector3(player.velocity.x, 0, player.velocity.z)
+	var lead := hv * 0.10
+	if lead.length() > 0.45:
+		lead = lead.normalized() * 0.45
+	var target := player.global_position + Vector3(0, 1.55, 0) + lead
+	var k := 1.0 - exp(-16.0 * delta) if delta < 1.0 else 1.0
 	cam_rig.global_position = cam_rig.global_position.lerp(target, k)
 	cam_rig.rotation = Vector3(cam_pitch, cam_yaw, 0)
 	cam_arm.spring_length = lerpf(cam_arm.spring_length, cam_dist, k)
+	if camera != null and delta < 1.0:
+		var fov_t := 62.0 if state == "run" and hv.length() > 3.4 else 58.0
+		camera.fov = lerpf(camera.fov, fov_t, 1.0 - exp(-4.0 * delta))
 	if camera != null:
 		if shake_amp > 0.001:
 			shake_amp *= exp(-9.0 * delta) if delta < 1.0 else 0.0
@@ -2067,7 +2085,8 @@ func _build_hud() -> void:
 	layer.add_child(hud_dir)
 
 	var hint := Label.new()
-	hint.text = "Mouse = look · LMB tap = Bolt · hold = Bloom · Space = Jump · Ctrl = Dash · K = Ward · Esc/P = Pause · M = Mute"
+	hint_label = hint
+	hint.text = "Mouse look · LMB tap Bolt / hold Bloom · RMB Ward · Q Dash · Shift Run · Space Jump · Esc/P Pause · M Mute"
 	hint.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
 	hint.position = Vector2(-430, -40)
 	hint.size = Vector2(860, 30)
@@ -2109,7 +2128,7 @@ func _build_hud() -> void:
 		_panel_style(Color(0.05, 0.55, 0.22, 0.85), 66))
 	atk_btn.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	atk_btn.focus_mode = Control.FOCUS_NONE
-	atk_btn.visible = MAGIC_ENABLED
+	atk_btn.visible = MAGIC_ENABLED and OS.has_feature("mobile")
 	layer.add_child(atk_btn)
 
 	block_btn = Button.new()
@@ -2126,7 +2145,7 @@ func _build_hud() -> void:
 		_panel_style(Color(0.14, 0.30, 0.42, 0.78), 46))
 	block_btn.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	block_btn.focus_mode = Control.FOCUS_NONE
-	block_btn.visible = COMBAT_ENABLED
+	block_btn.visible = COMBAT_ENABLED and OS.has_feature("mobile")
 	layer.add_child(block_btn)
 
 	dash_btn = Button.new()
@@ -2143,7 +2162,7 @@ func _build_hud() -> void:
 		_panel_style(Color(0.16, 0.38, 0.30, 0.78), 46))
 	dash_btn.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	dash_btn.focus_mode = Control.FOCUS_NONE
-	dash_btn.visible = COMBAT_ENABLED
+	dash_btn.visible = COMBAT_ENABLED and OS.has_feature("mobile")
 	layer.add_child(dash_btn)
 
 	jump_btn = Button.new()
@@ -2160,7 +2179,7 @@ func _build_hud() -> void:
 		_panel_style(Color(0.42, 0.34, 0.16, 0.78), 40))
 	jump_btn.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	jump_btn.focus_mode = Control.FOCUS_NONE
-	jump_btn.visible = COMBAT_ENABLED
+	jump_btn.visible = COMBAT_ENABLED and OS.has_feature("mobile")
 	layer.add_child(jump_btn)
 
 	cam_btn = Button.new()
@@ -2173,6 +2192,7 @@ func _build_hud() -> void:
 		_panel_style(Color(0.10, 0.16, 0.20, 0.72), 14))
 	cam_btn.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	cam_btn.focus_mode = Control.FOCUS_NONE
+	cam_btn.visible = OS.has_feature("mobile")
 	layer.add_child(cam_btn)
 
 func _reset_camera() -> void:
@@ -2251,6 +2271,15 @@ func _input(event: InputEvent) -> void:
 	# movement stick cannot arrive here disguised as a click.
 	if event is InputEventScreenTouch:
 		var e := event as InputEventScreenTouch
+		if e.pressed and not touch_seen:
+			touch_seen = true
+			atk_btn.visible = MAGIC_ENABLED
+			block_btn.visible = COMBAT_ENABLED
+			dash_btn.visible = COMBAT_ENABLED
+			jump_btn.visible = COMBAT_ENABLED
+			cam_btn.visible = true
+			if hint_label != null:
+				hint_label.visible = false
 		if e.pressed:
 			if _button_press(e.position, e.index):
 				get_viewport().set_input_as_handled()
@@ -2276,6 +2305,14 @@ func _input(event: InputEvent) -> void:
 					get_viewport().set_input_as_handled()
 			elif _button_release(-1):
 				get_viewport().set_input_as_handled()
+		elif e.button_index == MOUSE_BUTTON_RIGHT:
+			# Ward on the mouse hand (Johnathan 2026-12-16: K meant
+			# leaving WASD/mouse). RMB no longer drag-orbits; captured
+			# mouse-look owns the camera, MMB drag remains fallback.
+			ward_mouse_held = e.pressed
+			if e.pressed and game_started and not paused_game and not game_over:
+				_set_mouse_capture(true)
+			get_viewport().set_input_as_handled()
 
 func _unhandled_input(event: InputEvent) -> void:
 	var vp := get_viewport().get_visible_rect().size
@@ -2318,7 +2355,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		var e := event as InputEventMouseMotion
 		# captured pointer: plain mouse movement turns the camera.
 		# RMB/MMB drag still works as a fallback if capture is refused.
-		if _mouse_look_active() or Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) \
+		if _mouse_look_active() \
 				or Input.is_mouse_button_pressed(MOUSE_BUTTON_MIDDLE):
 			_orbit(e.relative)
 	elif event is InputEventMouseButton:
@@ -2357,7 +2394,10 @@ func _read_input() -> Dictionary:
 	if joy_id != -1 and joy_vec.length() > 0.12:
 		var push := joy_vec.length()
 		var run := push > (0.62 if state == "run" else 0.72)
-		return {"vec": joy_vec, "run": run, "analog": true}
+		# radial rescale: full analog range past the deadzone, so
+		# gentle pushes creep instead of jumping to walk speed
+		var mag := clampf((push - 0.12) / 0.88, 0.0, 1.0)
+		return {"vec": joy_vec.normalized() * mag, "run": run, "analog": true}
 	var v := Vector2.ZERO
 	if Input.is_physical_key_pressed(KEY_A) or Input.is_physical_key_pressed(KEY_LEFT):
 		v.x -= 1.0
@@ -2376,7 +2416,8 @@ func _read_input() -> Dictionary:
 		-Input.get_joy_axis(0, JOY_AXIS_LEFT_Y))
 	if pad.length() > 0.18:
 		var run := pad.length() > (0.62 if state == "run" else 0.72)
-		return {"vec": pad, "run": run, "analog": true}
+		var mag := clampf((pad.length() - 0.18) / 0.82, 0.0, 1.0)
+		return {"vec": pad.normalized() * mag, "run": run, "analog": true}
 	return {"vec": Vector2.ZERO, "run": false, "analog": false}
 
 func _block_held() -> bool:
@@ -2384,7 +2425,8 @@ func _block_held() -> bool:
 		return false
 	if test_mode:
 		return test_block
-	return block_btn_held or Input.is_physical_key_pressed(KEY_K) \
+	return block_btn_held or ward_mouse_held \
+		or Input.is_physical_key_pressed(KEY_F) \
 		or Input.is_joy_button_pressed(0, JOY_BUTTON_B) \
 		or Input.get_joy_axis(0, JOY_AXIS_TRIGGER_LEFT) > 0.4
 
@@ -2621,11 +2663,13 @@ func _press_dash() -> void:
 	_play_sfx("swing", -16.0, 0.72)
 
 func _wish_dir(vec: Vector2) -> Vector3:
-	# snap input to 8 directions relative to the camera
-	var ang := atan2(vec.x, vec.y)
-	var snapped := roundf(ang / (PI / 4.0)) * (PI / 4.0)
-	var sv := Vector2(sin(snapped), cos(snapped))
-	var sector := int(roundf(snapped / (PI / 4.0)))
+	# FREE analog direction relative to the camera. The old
+	# 8-direction snap was a cloth-prototype requirement; in a game
+	# it quantised every stick angle to 45-degree steps and was the
+	# single stiffest thing in the controller. The compass label
+	# still reports the nearest sector for the HUD/test only.
+	var sv := vec.normalized()
+	var sector := int(roundf(atan2(vec.x, vec.y) / (PI / 4.0)))
 	cur_dir_name = DIR_NAMES[((sector % 8) + 8) % 8]
 	var fwd := -camera.global_transform.basis.z
 	fwd.y = 0.0
@@ -2637,6 +2681,9 @@ func _wish_dir(vec: Vector2) -> Vector3:
 
 # ---------------------------------------------------------------- cloak lag
 func _process(delta: float) -> void:
+	if model_pivot != null and state not in ["walk", "run"]:
+		lean_roll = lerpf(lean_roll, 0.0, 1.0 - exp(-8.0 * delta))
+		model_pivot.rotation.z = lean_roll
 	if anim != null:
 		anim.advance(delta * anim_scale)
 	_update_cast_pose()
@@ -2779,16 +2826,13 @@ func _physics_process(delta: float) -> void:
 			atk_held = false
 			_request_attack(2)
 	if not test_mode:
-		if Input.is_physical_key_pressed(KEY_Q):
-			cam_yaw += 1.9 * delta
-		if Input.is_physical_key_pressed(KEY_E):
-			cam_yaw -= 1.9 * delta
+		# Q/E camera-turn retired: captured mouse-look owns the
+		# camera, Q is dash (under the movement hand).
 		var rx := Input.get_joy_axis(0, JOY_AXIS_RIGHT_X)
 		var ry := Input.get_joy_axis(0, JOY_AXIS_RIGHT_Y)
 		if absf(rx) > 0.15 or absf(ry) > 0.15:
 			_orbit(Vector2(rx, ry) * 620.0 * delta)
-		var atk_key := Input.is_physical_key_pressed(KEY_J) \
-			or Input.is_joy_button_pressed(0, JOY_BUTTON_X)
+		var atk_key := Input.is_joy_button_pressed(0, JOY_BUTTON_X)
 		if atk_key and not prev_atk_key:
 			_face_camera()
 			_attack_down()
@@ -2800,7 +2844,7 @@ func _physics_process(delta: float) -> void:
 		if jump_key and not prev_jump_key:
 			jump_queued = true
 		prev_jump_key = jump_key
-		var dash_key := Input.is_physical_key_pressed(KEY_CTRL) \
+		var dash_key := Input.is_physical_key_pressed(KEY_Q) \
 			or Input.is_joy_button_pressed(0, JOY_BUTTON_RIGHT_SHOULDER)
 		if dash_key and not prev_dash_key:
 			_press_dash()
@@ -2860,11 +2904,23 @@ func _physics_process(delta: float) -> void:
 				_cast_spell(1)
 				if twin_bolt:
 					_cast_spell(1, 0.55)
-		# step-in: weight travels with the cast arc (gather, thrust,
-		# settle), no stick steering while casting
+		# step-in weight travels with the cast arc, AND the stick
+		# still steers at walk drift -- casting no longer roots him
+		# (planted casts were prototype combat, read as stiffness).
+		# Facing tracks the camera aim until the bolt leaves.
+		if camera != null:
+			var cf := -camera.global_transform.basis.z
+			cf.y = 0.0
+			if cf.length() > 0.01:
+				var tyaw := atan2(cf.x, cf.z) - MODEL_YAW_OFFSET
+				player.rotation.y = lerp_angle(player.rotation.y, tyaw,
+					1.0 - exp(-7.0 * delta))
+		if attack_t < CAST_AT:
+			attack_dir = _facing_dir()
 		var vel := player.velocity
-		var step := attack_dir * 1.35 * sin(PI * clampf(attack_t / CAST_LEN, 0.0, 1.0))
-		var hv := Vector2(vel.x, vel.z).move_toward(Vector2(step.x, step.z), 14.0 * delta)
+		var step := attack_dir * 1.35 * sin(PI * clampf(attack_t / CAST_LEN, 0.0, 1.0)) \
+			+ wish * 0.95
+		var hv := Vector2(vel.x, vel.z).move_toward(Vector2(step.x, step.z), 11.0 * delta)
 		vel.x = hv.x
 		vel.z = hv.y
 		vel.y = -0.5 if player.is_on_floor() else vel.y - GRAVITY * delta
@@ -2888,16 +2944,24 @@ func _physics_process(delta: float) -> void:
 		# parry needs a fresh press.
 		parry_t += delta
 		anim_scale = PARRY_SPEED
+		# ward is mobile: slow strafe under the disc instead of a
+		# full stop, facing the wish or the camera aim (RMB ward
+		# protects where you are looking).
 		var vel := player.velocity
-		vel.x = move_toward(vel.x, 0.0, 18.0 * delta)
-		vel.z = move_toward(vel.z, 0.0, 18.0 * delta)
+		var drift := wish * 0.85
+		vel.x = move_toward(vel.x, drift.x, 12.0 * delta)
+		vel.z = move_toward(vel.z, drift.z, 12.0 * delta)
 		vel.y = -0.5 if player.is_on_floor() else vel.y - GRAVITY * delta
 		player.velocity = vel
 		player.move_and_slide()
-		if wish != Vector3.ZERO:
-			var target_yaw := atan2(wish.x, wish.z) - MODEL_YAW_OFFSET
+		var face := wish
+		if face == Vector3.ZERO and camera != null:
+			face = -camera.global_transform.basis.z
+			face.y = 0.0
+		if face.length() > 0.01:
+			var target_yaw := atan2(face.x, face.z) - MODEL_YAW_OFFSET
 			player.rotation.y = lerp_angle(player.rotation.y, target_yaw,
-				1.0 - exp(-6.0 * delta))
+				1.0 - exp(-10.0 * delta))
 		if parry_t >= PARRY_CLIP_LEN / PARRY_SPEED:
 			state = "idle"
 			anim.play("idle")
@@ -2920,29 +2984,48 @@ func _physics_process(delta: float) -> void:
 			target_speed = WALK_SPEED * clampf(0.55 + 0.65 * mag, 0.62, 1.0) * (0.45 if charging else 1.0)
 			new_state = "walk"
 
-	# Eased velocity: gentle launch, firmer settle, curved turns --
-	# the body never snaps to full speed or glides to a stop while
-	# the feet have already quit (the old "slide into place").
+	# Original velocity steering (v2.2.0): speed eases exponentially
+	# (fast first step, soft arrival -- no linear ramp, no glide),
+	# and the velocity DIRECTION carves toward the wish at a capped
+	# rate, so turns arc with momentum instead of the body sliding
+	# sideways while the facing catches up. Reversals plant-pivot:
+	# brake harder, steer faster.
 	var vel := player.velocity
 	var hv := Vector2(vel.x, vel.z)
 	var cur_speed := hv.length()
-	# Snappy but eased: full sprint in ~0.4s (was ~0.65s + late anim
-	# state + 0.28 blend = "a second before he breaks into sprint").
-	var accel := 12.0 if want_run else 10.0
-	if wish == Vector3.ZERO:
-		accel = 11.0
-	elif target_speed < cur_speed:
-		accel = 10.0
-	elif cur_speed > 0.5 and Vector2(wish.x, wish.z).dot(hv.normalized()) < 0.2:
-		accel = 15.0  # plant and pivot on direction reversals
+	var wish2 := Vector2(wish.x, wish.z)
 	if jumping:
-		accel = 3.2  # air control: steer, don't teleport
-	hv = hv.move_toward(Vector2(wish.x, wish.z) * target_speed,
-		accel * delta)
+		# air: preserve momentum, gentle steer only
+		if wish != Vector3.ZERO:
+			var air_target := wish2 * maxf(target_speed, cur_speed * 0.92)
+			hv = hv.lerp(air_target, 1.0 - exp(-2.4 * delta))
+	elif wish == Vector3.ZERO or cur_speed < 0.05:
+		var rate := 11.0 if wish == Vector3.ZERO else 9.5
+		hv = hv.lerp(wish2 * target_speed, 1.0 - exp(-rate * delta))
+	else:
+		var ang := hv.normalized().angle_to(wish2)
+		var reversal := absf(ang) > PI * 0.55
+		var steer := 11.0 if reversal else lerpf(13.0, 7.5,
+			clampf(cur_speed / RUN_SPEED, 0.0, 1.0))
+		var new_dir := hv.normalized().rotated(
+			clampf(ang, -steer * delta, steer * delta))
+		var rate := 13.0 if reversal else (9.5 if target_speed > cur_speed else 10.0)
+		var new_speed := lerpf(cur_speed, target_speed,
+			1.0 - exp(-rate * delta))
+		hv = new_dir * new_speed
 	vel.x = hv.x
 	vel.z = hv.y
-	# --- jump (Space / gamepad A / JUMP button) ---
-	if jump_queued and player.is_on_floor() and not jumping:
+	# --- jump (Space / gamepad A / JUMP button), coyote + buffer ---
+	if jump_queued:
+		jump_buffer_t = 0.12
+	jump_buffer_t = maxf(0.0, jump_buffer_t - delta)
+	if player.is_on_floor():
+		coyote_t = 0.10
+	else:
+		coyote_t = maxf(0.0, coyote_t - delta)
+	if jump_buffer_t > 0.0 and coyote_t > 0.0 and not jumping:
+		jump_buffer_t = 0.0
+		coyote_t = 0.0
 		jumping = true
 		vel.y = JUMP_VEL
 		player.floor_snap_length = 0.0
@@ -2965,9 +3048,21 @@ func _physics_process(delta: float) -> void:
 
 	if wish != Vector3.ZERO:
 		var target_yaw := atan2(wish.x, wish.z) - MODEL_YAW_OFFSET
-		var turn_rate := TURN_SPEED if cur_speed < 2.0 else 7.0
-		player.rotation.y = lerp_angle(player.rotation.y, target_yaw,
-			1.0 - exp(-turn_rate * delta))
+		var diff := wrapf(target_yaw - player.rotation.y, -PI, PI)
+		# big turns snap round, small corrections settle -- one fixed
+		# rate either lagged reversals or jittered straight lines
+		var turn_rate := lerpf(14.0, 9.0, clampf(absf(diff) / PI, 0.0, 1.0)) \
+			if cur_speed < 2.0 else lerpf(11.0, 7.5,
+				clampf(absf(diff) / PI, 0.0, 1.0))
+		var applied := diff * (1.0 - exp(-turn_rate * delta))
+		player.rotation.y += applied
+		# bank into the turn, scaled by speed (visual only)
+		var yaw_rate := applied / maxf(delta, 0.001)
+		var roll_t := clampf(-yaw_rate * 0.030
+			* clampf(cur_speed / 3.0, 0.0, 1.0), -0.16, 0.16)
+		lean_roll = lerpf(lean_roll, roll_t, 1.0 - exp(-8.0 * delta))
+		if model_pivot != null:
+			model_pivot.rotation.z = lean_roll
 
 	# Animation state follows ACTUAL speed (with hysteresis), so he
 	# walks up into the run and settles back through walk to idle.
@@ -3426,10 +3521,11 @@ func _build_title() -> void:
 		+ "Recover all nine pages. Restore the ending.",
 		21, Color(1.0, 0.95, 0.85))
 	_overlay_label(vbox,
-		"Tap ATK / LMB: Verdant Bolt (marks) · Hold: Bloom Burst (detonates)\n"
-		+ "WARD inside a telegraph (!): perfect ward feeds Ink\n"
-		+ "Dash slips strikes · WASD/stick move · Shift/full-push run · Space jump\n"
+		"LMB tap: Verdant Bolt (marks) · hold: Bloom Burst (detonates)\n"
+		+ "RMB / F: WARD inside a telegraph (!) -- perfect ward feeds Ink\n"
+		+ "Q dash slips strikes · WASD move · Shift run · Space jump\n"
 		+ "Mouse turns the camera (click captures it) · Esc pauses\n"
+		+ "Touch: stick + ATK/WARD/DASH/JUMP buttons\n"
 		+ "Click BEGIN, or press Enter",
 		18, Color(0.80, 0.92, 0.85))
 	var begin := _overlay_button(vbox, "BEGIN THE READING")
@@ -3667,8 +3763,8 @@ func _run_test() -> void:
 	var basic_ok: bool = tome_node != null and sword_node == null \
 		and "idle" in anim_names and "walk" in anim_names \
 		and "run" in anim_names and "cast" in anim_names \
-		and "jump" in anim_names and atk_btn.visible \
-		and block_btn.visible and dash_btn.visible and jump_btn.visible \
+		and "jump" in anim_names and atk_btn != null \
+		and block_btn != null and dash_btn != null and jump_btn != null \
 		and pages.size() == 3 and enemies.size() == 3
 	print("BASIC anims=", anim_names, " tome=", tome_node != null,
 		" sword=", sword_node != null,
@@ -3768,6 +3864,42 @@ func _run_test() -> void:
 	print("LOCO stop_frames=", stop_frames, " ",
 		"OK" if stop_ok else "FAIL")
 	if not stop_ok:
+		fails += 1
+	# --- v2.2.0 controls: free angle (no 8-dir snap), RMB ward
+	player.global_position = Vector3(0, 0.05, 3.2)
+	player.velocity = Vector3.ZERO
+	player.rotation.y = 0.0
+	cam_yaw = 0.0
+	_update_camera(1.0)
+	var free_start := player.global_position
+	test_input = Vector2(0.38, 0.92).normalized() * 0.5
+	for f in 75:
+		await get_tree().physics_frame
+	var free_moved := player.global_position - free_start
+	free_moved.y = 0.0
+	var free_expect := Vector3(0.38, 0, -0.92).normalized()
+	var free_dot := free_moved.normalized().dot(free_expect)
+	# nearest 45-degree sector is 22.5deg away from this input; a
+	# snapped controller would land on the sector, not the input
+	var free_ok: bool = free_dot > 0.985 and free_moved.length() > 0.8
+	print("CONTROL free_angle dot=", snappedf(free_dot, 0.001), " ",
+		"OK" if free_ok else "FAIL")
+	if not free_ok:
+		fails += 1
+	test_input = Vector2.ZERO
+	for f in 30:
+		await get_tree().physics_frame
+	var rmb := InputEventMouseButton.new()
+	rmb.button_index = MOUSE_BUTTON_RIGHT
+	rmb.position = Vector2(640, 360)
+	rmb.pressed = true
+	_input(rmb)
+	var rmb_ok: bool = ward_mouse_held
+	rmb.pressed = false
+	_input(rmb)
+	rmb_ok = rmb_ok and not ward_mouse_held
+	print("CONTROL rmb_ward ", "OK" if rmb_ok else "FAIL")
+	if not rmb_ok:
 		fails += 1
 	# --- regression: movement stick must never attack. v0.6.0 shipped
 	# from a frozen pre-fix snapshot and brought the bug back (touch
